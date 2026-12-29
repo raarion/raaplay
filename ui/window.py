@@ -1,0 +1,730 @@
+"""Jendela utama RaaPlay: 4 tampilan, geometri otomatis, pintasan, orkestrasi pemutaran."""
+from __future__ import annotations
+
+import threading
+
+import gi
+
+gi.require_version("Gtk", "3.0")
+gi.require_version("Gdk", "3.0")
+gi.require_version("GdkPixbuf", "2.0")
+try:
+    gi.require_version("GdkX11", "3.0")
+    from gi.repository import GdkX11
+except (ValueError, ImportError):
+    GdkX11 = None
+from gi.repository import Gdk, GLib, Gtk  # noqa: E402
+
+import cairo  # noqa: E402
+
+from core.config import CACHE_DIR  # noqa: E402
+from core.player import Player  # noqa: E402
+from ui.search_modal import SearchModal  # noqa: E402
+from ui.widgets import (  # noqa: E402
+    AUDIO, ICON_CLOSE, ICON_COLLAPSE, ICON_EXPAND, ICON_MIN, ICON_PAUSE, ICON_PIN,
+    ICON_PLAY, ICON_SEARCH, VIDEO, ControlsBar, CoverArt, FloatingControls, IconButton,
+    Marquee, square_pixbuf,
+)
+
+EXPANDED, PILL, FULL = "expanded", "pill", "fullscreen"
+PILL_H = 60
+MIN_W, MIN_H = 340, 330
+IDLE_HIDE = 2.5          # detik kursor diam sebelum kontrol video disembunyikan
+EMPTY_TITLE = "Belum ada yang diputar"
+EMPTY_HINT = "Tekan Ctrl+K untuk mencari"
+
+
+class RaaPlayWindow(Gtk.Window):
+    def __init__(self, app, cfg, resolver):
+        super().__init__(type=Gtk.WindowType.TOPLEVEL)
+        self.app, self.cfg, self.resolver = app, cfg, resolver
+        self.player: Player | None = None
+        self.state = EXPANDED
+        self.mode = cfg["last_mode"] if cfg["last_mode"] in (AUDIO, VIDEO) else AUDIO
+        self.queue: list = []
+        self.history: list = []
+        self.current = None
+
+        self._anchor = None              # (tepi kanan, titik tengah vertikal) pilihan pengguna
+        self._applying = False
+        self._iconified = False
+        self._shape_key = None
+        self._search_from_pill = False
+        self._resume_video = False
+        self._cover_gen = 0
+        self._popup_on = False
+        self._popup_sync_id = 0
+        self._last_ptr = (0, 0)
+        self._last_move = 0.0
+        self._cursor_hidden = False
+        self.tray = None
+
+        self._setup_window()
+        self._build_ui()
+        self._wire()
+        self._setup_tray()
+        self.show_all()
+        self.modal.hide()
+        GLib.idle_add(self._init_player)
+        GLib.timeout_add(250, self._tick)
+        GLib.timeout_add(150, self._poll_pointer)
+
+    # ================================================================ setup
+    def _setup_window(self) -> None:
+        self.set_title("RaaPlay")
+        self.set_decorated(False)
+        hint = Gdk.WindowTypeHint.UTILITY if self.cfg["type_hint"] == "utility" else Gdk.WindowTypeHint.NORMAL
+        self.set_type_hint(hint)
+        self.set_keep_above(bool(self.cfg["always_on_top"]))
+        self.set_icon_name("multimedia-player")
+        self.set_role("raaplay")
+        screen = self.get_screen()
+        vis = screen.get_rgba_visual()
+        self.composited = bool(vis) and screen.is_composited()
+        if self.composited:
+            self.set_visual(vis)
+        ctx = self.get_style_context()
+        ctx.add_class("raa-window")
+        if not self.composited:
+            ctx.add_class("solid")
+        w, h = self._target_size(EXPANDED)
+        self.set_default_size(w, h)
+
+    def _build_ui(self) -> None:
+        overlay = Gtk.Overlay()
+        self.add(overlay)
+
+        self.stack = Gtk.Stack()
+        self.stack.set_hhomogeneous(False)
+        self.stack.set_vhomogeneous(False)
+        overlay.add(self.stack)
+
+        # ---- halaman "full" (expanded + fullscreen)
+        full = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
+        self.header = self._build_header()
+        full.pack_start(self.header, False, False, 0)
+
+        self.media_stack = Gtk.Stack()
+        self.media_stack.set_hhomogeneous(False)
+        self.media_stack.set_vhomogeneous(False)
+        self.media_stack.add_named(self._build_audio_page(), "audio")
+
+        self.video_frame = Gtk.Box()
+        self.video_frame.get_style_context().add_class("raa-video-frame")
+        self.video_area = Gtk.DrawingArea()
+        self.video_area.get_style_context().add_class("raa-video")
+        self.video_area.add_events(Gdk.EventMask.BUTTON_PRESS_MASK)
+        self.video_frame.pack_start(self.video_area, True, True, 0)
+        self.media_stack.add_named(self.video_frame, "video")
+        self.media_stack.add_named(Gtk.Box(), "blank")
+        full.pack_start(self.media_stack, True, True, 0)
+
+        self.controls_holder = Gtk.Box()
+        self.controls = ControlsBar()
+        self.controls_holder.pack_start(self.controls, True, True, 0)
+        full.pack_start(self.controls_holder, False, False, 0)
+        self.stack.add_named(full, "full")
+
+        # ---- halaman "pill"
+        self.stack.add_named(self._build_pill(), "pill")
+
+        # ---- modal pencarian (menimpa semuanya)
+        self.modal = SearchModal(
+            self.resolver, on_play=self._modal_play, on_queue=self._modal_queue, on_close=self.close_search
+        )
+        overlay.add_overlay(self.modal)
+        overlay.set_overlay_pass_through(self.modal, False)
+
+        # ---- kontrol mengambang untuk video
+        self.float = FloatingControls(self.composited)
+
+        self.controls.set_mode(self.mode)
+        self._set_idle_text()
+
+    def _build_header(self) -> Gtk.EventBox:
+        eb = Gtk.EventBox()
+        eb.connect("button-press-event", self._drag)
+        box = Gtk.Box(spacing=2)
+        box.set_margin_start(14)
+        box.set_margin_end(8)
+        box.set_margin_top(8)
+        box.set_margin_bottom(4)
+        name = Gtk.Label(label="RaaPlay", xalign=0)
+        name.get_style_context().add_class("raa-appname")
+        box.pack_start(name, True, True, 0)
+
+        self.search_btn = IconButton(ICON_SEARCH, "Cari (Ctrl+K)")
+        self.pin_btn = IconButton(ICON_PIN, "Selalu di atas")
+        self.collapse_btn = IconButton(ICON_COLLAPSE, "Ciutkan ke pill (P)")
+        self.close_btn = IconButton(ICON_CLOSE, "Keluar (Ctrl+Q)")
+        if self.cfg["always_on_top"]:
+            self.pin_btn.get_style_context().add_class("on")
+        self.search_btn.connect("clicked", lambda *_: self.open_search())
+        self.pin_btn.connect("clicked", self._toggle_pin)
+        self.collapse_btn.connect("clicked", lambda *_: self.set_state(PILL))
+        self.close_btn.connect("clicked", lambda *_: self.quit_app())
+        for b in (self.search_btn, self.pin_btn, self.collapse_btn, self.close_btn):
+            box.pack_start(b, False, False, 0)
+        eb.add(box)
+        return eb
+
+    def _build_audio_page(self) -> Gtk.Box:
+        page = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
+        page.set_margin_start(16)
+        page.set_margin_end(16)
+        page.set_margin_top(4)
+        self.cover = CoverArt("rounded", ring=False, min_size=96, max_side=240, radius=14)
+        self.cover.set_vexpand(True)
+        self.title_lbl = Gtk.Label(label=EMPTY_TITLE)
+        self.title_lbl.set_ellipsize(3)
+        self.title_lbl.set_max_width_chars(40)
+        self.title_lbl.get_style_context().add_class("raa-title")
+        self.creator_lbl = Gtk.Label(label=EMPTY_HINT)
+        self.creator_lbl.set_ellipsize(3)
+        self.creator_lbl.set_max_width_chars(40)
+        self.creator_lbl.get_style_context().add_class("raa-creator")
+        page.pack_start(self.cover, True, True, 0)
+        page.pack_start(self.title_lbl, False, False, 0)
+        page.pack_start(self.creator_lbl, False, False, 4)
+        return page
+
+    def _build_pill(self) -> Gtk.EventBox:
+        eb = Gtk.EventBox()
+        eb.connect("button-press-event", self._drag)
+        eb.set_size_request(-1, PILL_H)
+        box = Gtk.Box(spacing=6)
+        box.set_margin_start(10)
+        box.set_margin_end(14)
+        self.pill_cover = CoverArt("round", ring=True, min_size=44, max_side=36)
+        self.pill_cover.set_valign(Gtk.Align.CENTER)
+        self.marquee = Marquee()
+        self.pill_play = IconButton(ICON_PLAY, "Putar / Jeda", css="raa-play", size=16)
+        self.pill_play.get_style_context().add_class("small")
+        self.pill_play.set_valign(Gtk.Align.CENTER)
+        self.pill_search = IconButton(ICON_SEARCH, "Cari (Ctrl+K)")
+        self.pill_expand = IconButton(ICON_EXPAND, "Perluas (P)")
+        self.pill_min = IconButton(ICON_MIN, "Sembunyikan (audio tetap jalan)")
+        for b in (self.pill_search, self.pill_expand, self.pill_min):
+            b.set_valign(Gtk.Align.CENTER)
+        self.pill_play.connect("clicked", lambda *_: self.toggle_play())
+        self.pill_search.connect("clicked", lambda *_: self.open_search())
+        self.pill_expand.connect("clicked", lambda *_: self.set_state(EXPANDED))
+        self.pill_min.connect("clicked", lambda *_: self.minimize())
+        box.pack_start(self.pill_cover, False, False, 0)
+        box.pack_start(self.marquee, True, True, 4)
+        for w in (self.pill_play, self.pill_search, self.pill_expand, self.pill_min):
+            box.pack_start(w, False, False, 0)
+        eb.add(box)
+        return eb
+
+    def _wire(self) -> None:
+        self.connect("key-press-event", self._on_key)
+        self.connect("configure-event", self._on_configure)
+        self.connect("window-state-event", self._on_window_state)
+        self.connect("size-allocate", self._apply_shape)
+        self.connect("delete-event", lambda *_: (self.quit_app(), True)[1])
+        self.video_area.connect("button-press-event", self._on_video_click)
+        self.video_area.connect("size-allocate", lambda *_: self._queue_popup_sync())
+
+        c = self.controls
+        c.on_prev, c.on_next = self.prev_track, self.next_track
+        c.on_toggle = self.toggle_play
+        c.on_seek = lambda s: self.player and self.player.seek_abs(s)
+        c.on_mode = lambda m: self._switch_mode(m)
+        c.on_fullscreen = self.toggle_fullscreen
+
+    def _setup_tray(self) -> None:
+        try:
+            self.tray = Gtk.StatusIcon.new_from_icon_name("multimedia-player")
+            self.tray.set_tooltip_text("RaaPlay")
+            self.tray.connect("activate", lambda *_: self.toggle_visibility())
+            self.tray.connect("popup-menu", self._tray_menu)
+        except Exception:                                   # noqa: BLE001
+            self.tray = None
+
+    def _init_player(self) -> bool:
+        try:
+            self.video_area.realize()
+            gdkwin = self.video_area.get_window()
+            gdkwin.ensure_native()
+            xid = None
+            if GdkX11 is not None and isinstance(gdkwin, GdkX11.X11Window):
+                xid = gdkwin.get_xid()
+            self.player = Player(self.cfg, wid=xid, on_end=lambda failed: GLib.idle_add(self._on_track_end, failed))
+        except Exception as exc:                            # noqa: BLE001
+            dlg = Gtk.MessageDialog(
+                transient_for=self, modal=True, message_type=Gtk.MessageType.ERROR,
+                buttons=Gtk.ButtonsType.CLOSE, text="RaaPlay tidak bisa memulai pemutar",
+            )
+            dlg.format_secondary_text(str(exc))
+            dlg.run()
+            dlg.destroy()
+            self.app.quit()
+            return False
+        self._apply_state()
+        self._update_nav()
+        return False
+
+    # ============================================================ geometri
+    def _monitor_rects(self):
+        display = Gdk.Display.get_default()
+        mon = None
+        gw = self.get_window()
+        if gw is not None:
+            mon = display.get_monitor_at_window(gw)
+        if mon is None:
+            mon = display.get_primary_monitor() or display.get_monitor(0)
+        return mon.get_geometry(), mon.get_workarea()
+
+    def _target_size(self, state):
+        geo, wa = self._monitor_rects()
+        if state == FULL:
+            return geo.width, geo.height
+        w = max(int(wa.width * 0.30), MIN_W)
+        h = PILL_H if state == PILL else max(int(wa.height * 0.50), MIN_H)
+        return w, h
+
+    def _apply_geometry(self) -> None:
+        if self.state == FULL:
+            return                                           # dipegang window manager
+        w, h = self._target_size(self.state)
+        _geo, wa = self._monitor_rects()
+        right, cy = self._anchor or (
+            wa.x + wa.width - int(self.cfg["margin_right"]),
+            wa.y + int(wa.height * 0.46),                    # sedikit di atas tengah
+        )
+        x = max(wa.x, min(right - w, wa.x + wa.width - w))
+        y = max(wa.y, min(cy - h // 2, wa.y + wa.height - h))
+        self._applying = True
+        self.resize(w, h)
+        self.move(x, y)
+        GLib.timeout_add(350, self._end_applying)
+
+    def _end_applying(self) -> bool:
+        self._applying = False
+        return False
+
+    def _on_configure(self, _w, _ev) -> bool:
+        if not self._applying and self.state != FULL and self.get_window() and not self._iconified:
+            x, y = self.get_position()
+            w, h = self.get_size()
+            self._anchor = (x + w, y + h // 2)
+        self._queue_popup_sync()
+        return False
+
+    def _apply_shape(self, _w, alloc) -> None:
+        """Tanpa compositor, sudut membulat dibuat dengan mask bentuk X11."""
+        gw = self.get_window()
+        if self.composited or gw is None:
+            return
+        radius = 0 if self.state == FULL else (30 if self.state == PILL else 16)
+        key = (alloc.width, alloc.height, radius)
+        if key == self._shape_key or alloc.width < 2 or alloc.height < 2:
+            return
+        self._shape_key = key
+        if radius == 0:
+            gw.shape_combine_region(None, 0, 0)
+            return
+        surf = cairo.ImageSurface(cairo.FORMAT_A1, alloc.width, alloc.height)
+        cr = cairo.Context(surf)
+        from ui.widgets import rounded_rect
+        rounded_rect(cr, 0, 0, alloc.width, alloc.height, radius)
+        cr.fill()
+        gw.shape_combine_region(Gdk.cairo_region_create_from_surface(surf), 0, 0)
+
+    # ========================================================= state tampilan
+    def set_state(self, new: str) -> None:
+        old = self.state
+        if new == old:
+            return
+        if new == FULL and self.mode != VIDEO:
+            return
+        if new == PILL and self.mode == VIDEO:
+            self._resume_video = True                        # audio saja di pill, video kembali saat diperluas
+            self._switch_mode(AUDIO, persist=False, force=True)
+        elif old == PILL and new == EXPANDED and not self._search_from_pill and self._resume_video:
+            self._resume_video = False
+            self._switch_mode(VIDEO, persist=False)
+        self.state = new
+        if old == FULL:
+            self.unfullscreen()
+        if new == FULL:
+            self.fullscreen()
+        self._apply_state()
+
+    def _apply_state(self) -> None:
+        s = self.state
+        ctx = self.get_style_context()
+        for n in (EXPANDED, PILL, FULL):
+            ctx.remove_class("state-" + n)
+        ctx.add_class("state-" + s)
+        self._shape_key = None
+        self.stack.set_visible_child_name("pill" if s == PILL else "full")
+        self.header.set_visible(s == EXPANDED)
+        self.controls.set_mode(self.mode, fullscreen=(s == FULL))
+        self._sync_media_page()
+        self._place_controls()
+        self._apply_geometry()
+        self._apply_quality()
+        if s == FULL or self.mode == VIDEO:
+            self._last_move = GLib.get_monotonic_time() / 1e6
+            self._popup_on = True
+        self._queue_popup_sync()
+        self._tick()
+
+    def toggle_fullscreen(self) -> None:
+        if self.state == FULL:
+            self.set_state(EXPANDED)
+        elif self.state == EXPANDED and self.mode == VIDEO:
+            self.set_state(FULL)
+
+    def toggle_pill(self) -> None:
+        self.set_state(EXPANDED if self.state == PILL else PILL)
+
+    def _sync_media_page(self) -> None:
+        if self.modal.is_open():
+            page = "blank"                                   # jendela X mpv menutupi widget GTK, jadi disembunyikan
+        else:
+            page = "video" if self.mode == VIDEO else "audio"
+        self.media_stack.set_visible_child_name(page)
+
+    def _place_controls(self) -> None:
+        floating = self.mode == VIDEO and self.state in (EXPANDED, FULL)
+        target = self.float.holder if floating else self.controls_holder
+        parent = self.controls.get_parent()
+        if parent is not target:
+            if parent is not None:
+                parent.remove(self.controls)
+            target.pack_start(self.controls, True, True, 0)
+        self.controls.show()
+
+    def _quality_for_state(self) -> int:
+        return int(self.cfg["fullscreen_quality"] if self.state == FULL else self.cfg["video_quality"])
+
+    def _apply_quality(self) -> None:
+        if self.player:
+            self.player.set_quality(self._quality_for_state())
+
+    # ------------------------------------------------------------- mode
+    def _switch_mode(self, mode: str, persist: bool = True, force: bool = False) -> None:
+        if mode == self.mode and not force:
+            return
+        if mode == AUDIO and self.state == FULL:
+            self.set_state(EXPANDED)
+        self.mode = mode
+        if persist:
+            self.cfg["last_mode"] = mode
+            self.cfg.save()
+        if self.player:
+            self.player.set_mode(mode, height=self._quality_for_state())
+        self.controls.set_mode(mode, fullscreen=(self.state == FULL))
+        self._sync_media_page()
+        self._place_controls()
+        self._last_move = GLib.get_monotonic_time() / 1e6
+        self._popup_on = mode == VIDEO
+        self._queue_popup_sync()
+
+    # =========================================================== popup video
+    def _video_rect(self):
+        a = self.video_area.get_allocation()
+        gw = self.video_area.get_window()
+        if gw is None:
+            return None
+        res = gw.get_origin()
+        return res[-2], res[-1], a.width, a.height
+
+    def _popup_allowed(self) -> bool:
+        return (self.mode == VIDEO and self.state in (EXPANDED, FULL) and self.get_visible()
+                and not self._iconified and not self.modal.is_open() and self.get_window() is not None)
+
+    def _queue_popup_sync(self) -> None:
+        if not self._popup_sync_id:
+            self._popup_sync_id = GLib.idle_add(self._popup_sync)
+
+    def _popup_sync(self) -> bool:
+        self._popup_sync_id = 0
+        rect = self._video_rect() if self._popup_allowed() else None
+        if rect is None or not self._popup_on or rect[2] < 50:
+            self.float.hide()
+            return False
+        self.float.place(rect, fullscreen=(self.state == FULL))
+        self.float.show()
+        return False
+
+    def _poll_pointer(self) -> bool:
+        if not (self.mode == VIDEO and self.state in (EXPANDED, FULL)) or not self._popup_allowed():
+            if self._cursor_hidden:
+                self._set_cursor_hidden(False)
+            return True
+        seat = Gdk.Display.get_default().get_default_seat()
+        _scr, px, py = seat.get_pointer().get_position()
+        now = GLib.get_monotonic_time() / 1e6
+        x, y = self.get_position()
+        w, h = self.get_size()
+        inside = x <= px < x + w and y <= py < y + h
+        moved = (px, py) != self._last_ptr
+        self._last_ptr = (px, py)
+        if inside and moved:
+            self._last_move = now
+        if inside and self.float.get_visible():             # kursor di atas kontrol: biarkan tampil
+            fx, fy = self.float.get_position()
+            fw, fh = self.float.get_size()
+            if fx <= px < fx + fw and fy <= py < fy + fh:
+                self._last_move = now
+        paused = bool(self.player and self.player.paused)
+        want = inside and ((now - self._last_move) < IDLE_HIDE or paused)
+        if want != self._popup_on:
+            self._popup_on = want
+            self._queue_popup_sync()
+        self._set_cursor_hidden(self.state == FULL and not want and inside)
+        return True
+
+    def _set_cursor_hidden(self, hide: bool) -> None:
+        if hide == self._cursor_hidden:
+            return
+        self._cursor_hidden = hide
+        cur = Gdk.Cursor.new_for_display(Gdk.Display.get_default(), Gdk.CursorType.BLANK_CURSOR) if hide else None
+        for w in (self.get_window(), self.video_area.get_window()):
+            if w is not None:
+                w.set_cursor(cur)
+
+    def _on_video_click(self, _w, ev) -> bool:
+        if ev.type == Gdk.EventType._2BUTTON_PRESS and ev.button == 1:
+            self.toggle_fullscreen()
+        elif ev.type == Gdk.EventType.BUTTON_PRESS and ev.button == 1:
+            self.toggle_play()
+        return True
+
+    # ============================================================== jendela
+    def _drag(self, _w, ev) -> bool:
+        if ev.button == 1 and ev.type == Gdk.EventType.BUTTON_PRESS and self.state != FULL:
+            self.begin_move_drag(1, int(ev.x_root), int(ev.y_root), ev.time)
+            return True
+        return False
+
+    def _toggle_pin(self, *_a) -> None:
+        on = not self.cfg["always_on_top"]
+        self.cfg["always_on_top"] = on
+        self.cfg.save()
+        self.set_keep_above(on)
+        sc = self.pin_btn.get_style_context()
+        (sc.add_class if on else sc.remove_class)("on")
+
+    def _on_window_state(self, _w, ev) -> bool:
+        st, changed = ev.new_window_state, ev.changed_mask
+        self._iconified = bool(st & Gdk.WindowState.ICONIFIED)
+        if changed & Gdk.WindowState.FULLSCREEN:
+            is_fs = bool(st & Gdk.WindowState.FULLSCREEN)
+            if not is_fs:
+                if self.state == FULL:                       # keluar dari fullscreen lewat WM
+                    self.state = EXPANDED
+                    self._apply_state()
+                else:
+                    self._apply_geometry()                   # kembali dari fullscreen: pasang ulang ukuran
+        if changed & (Gdk.WindowState.FULLSCREEN | Gdk.WindowState.ICONIFIED):
+            self._queue_popup_sync()
+        return False
+
+    def minimize(self) -> None:
+        if self.cfg["minimize_to_tray"] and self.tray is not None and self.tray.is_embedded():
+            self.float.hide()
+            self.hide()                                      # audio tetap jalan; panggil lewat ikon tray
+        else:
+            self.iconify()
+
+    def toggle_visibility(self) -> None:
+        if self.get_visible() and not self._iconified:
+            self.minimize()
+        else:
+            self.show()
+            self.deiconify()
+            self.present()
+            self._queue_popup_sync()
+
+    def _tray_menu(self, icon, button, time) -> None:
+        menu = Gtk.Menu()
+        for label, fn in (("Putar / Jeda", self.toggle_play), ("Berikutnya", self.next_track),
+                          ("Tampilkan", self.toggle_visibility), ("Keluar", self.quit_app)):
+            item = Gtk.MenuItem(label=label)
+            item.connect("activate", lambda _i, f=fn: f())
+            menu.append(item)
+        menu.show_all()
+        menu.popup(None, None, Gtk.StatusIcon.position_menu, icon, button, time)
+
+    def quit_app(self) -> None:
+        self.cfg.save()
+        if self.player:
+            self.player.shutdown()
+        self.float.destroy()
+        self.app.quit()
+
+    # ============================================================= keyboard
+    def _on_key(self, _w, ev) -> bool:
+        name = (Gdk.keyval_name(ev.keyval) or "")
+        ctrl = bool(ev.state & Gdk.ModifierType.CONTROL_MASK)
+        low = name.lower()
+        if ctrl and low == "k":
+            self.open_search()
+            return True
+        if ctrl and low == "q":
+            self.quit_app()
+            return True
+        if name == "Escape":
+            if self.modal.is_open():
+                self.close_search()
+                return True
+            if self.state == FULL:
+                self.set_state(EXPANDED)
+                return True
+            return False
+        if isinstance(self.get_focus(), Gtk.Editable) or ctrl:
+            return False
+        if name == "space":
+            self.toggle_play()
+        elif low == "m":
+            self._switch_mode(AUDIO if self.mode == VIDEO else VIDEO)
+        elif low == "p":
+            self.toggle_pill()
+        elif low == "f":
+            self.toggle_fullscreen()
+        else:
+            return False
+        return True
+
+    # ============================================================== pencarian
+    def open_search(self) -> None:
+        if self.modal.is_open():
+            self.close_search()
+            return
+        if not self.get_visible():
+            self.toggle_visibility()
+        if self.state == PILL:
+            self._search_from_pill = True                    # naik ke tinggi expanded sementara
+            self.set_state(EXPANDED)
+        self._position_modal()
+        self.modal.open(self.mode)
+        self.float.hide()
+        self._sync_media_page()
+
+    def close_search(self) -> None:
+        self.modal.close()
+        self._sync_media_page()
+        if self._search_from_pill:
+            self._search_from_pill = False
+            self.set_state(PILL)
+        self._queue_popup_sync()
+
+    def _position_modal(self) -> None:
+        w, h = self.get_size()
+        m = self.modal
+        if self.state == FULL:
+            m.set_halign(Gtk.Align.CENTER)
+            m.set_size_request(min(560, int(w * 0.9)), min(int(h * 0.7), 520))
+            for side in ("start", "end", "bottom"):
+                getattr(m, f"set_margin_{side}")(0)
+            m.set_margin_top(int(h * 0.08))
+        else:
+            m.set_halign(Gtk.Align.FILL)
+            m.set_size_request(-1, int(h * 0.82))
+            for side in ("start", "end", "top"):
+                getattr(m, f"set_margin_{side}")(8)
+            m.set_margin_bottom(0)
+
+    def _modal_play(self, track) -> None:
+        self.play_track(track)
+        self.close_search()
+
+    def _modal_queue(self, track) -> None:
+        self.queue.append(track)
+        self._update_nav()
+
+    # =========================================================== pemutaran
+    def play_track(self, track, from_history: bool = False) -> None:
+        if self.player is None:
+            return
+        if self.current is not None and not from_history:
+            self.history.append(self.current)
+            del self.history[:-50]
+        self.current = track
+        self.player.play(track, self.mode, height=self._quality_for_state())
+        self.title_lbl.set_text(track.title)
+        self.creator_lbl.set_text(track.creator)
+        self.marquee.set_text(track.title, track.creator)
+        self._fetch_cover(track)
+        self._update_nav()
+
+    def toggle_play(self) -> None:
+        if self.player is None:
+            return
+        if self.current is None:
+            self.open_search()
+        elif self.player.idle:
+            self.play_track(self.current, from_history=True)  # lagu sudah selesai: putar ulang
+        else:
+            self.player.toggle_pause()
+        self._tick()
+
+    def next_track(self) -> None:
+        if self.queue:
+            self.play_track(self.queue.pop(0))
+
+    def prev_track(self) -> None:
+        if not self.player or self.current is None:
+            return
+        if (self.player.time_pos or 0) > 5 or not self.history:
+            self.player.seek_abs(0)
+            return
+        prev = self.history.pop()
+        self.queue.insert(0, self.current)                   # "Berikutnya" kembali ke lagu tadi
+        self.play_track(prev, from_history=True)
+
+    def _on_track_end(self, failed: bool) -> bool:
+        if failed:
+            self.creator_lbl.set_text("Gagal memutar. Perbarui yt-dlp, lalu coba lagi.")
+        if self.queue:
+            self.next_track()
+        return False
+
+    def _update_nav(self) -> None:
+        self.controls.set_nav(can_prev=self.current is not None, can_next=bool(self.queue))
+
+    def _set_idle_text(self) -> None:
+        self.marquee.set_text(EMPTY_TITLE, EMPTY_HINT)
+        self.controls.set_nav(False, False)
+
+    # ------------------------------------------------------------- cover
+    def _fetch_cover(self, track) -> None:
+        self._cover_gen += 1
+        gen = self._cover_gen
+        self.cover.set_pixbuf(None)
+        self.pill_cover.set_pixbuf(None)
+
+        def work():
+            data = self.resolver.fetch_cover_bytes(track)
+            if data:
+                GLib.idle_add(self._cover_ready, gen, data)
+
+        threading.Thread(target=work, daemon=True).start()
+
+    def _cover_ready(self, gen: int, data: bytes) -> bool:
+        if gen != self._cover_gen:
+            return False
+        pb = square_pixbuf(data, 240)
+        if pb is not None:
+            self.cover.set_pixbuf(pb)
+            self.pill_cover.set_pixbuf(pb)
+            try:                                             # satu berkas saja, selalu ditimpa
+                (CACHE_DIR / "cover.jpg").write_bytes(data)
+            except OSError:
+                pass
+        return False
+
+    # ---------------------------------------------------------------- tick
+    def _tick(self) -> bool:
+        if self.player is None or not self.get_visible() or self._iconified:
+            return True
+        pos, dur, paused = self.player.time_pos, self.player.duration, self.player.paused
+        self.controls.update(pos, dur, paused)
+        self.pill_play.set_icon(ICON_PLAY if paused else ICON_PAUSE)
+        self.pill_cover.set_progress((pos / dur) if (pos and dur) else 0.0)
+        return True

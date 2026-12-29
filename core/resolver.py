@@ -1,0 +1,194 @@
+"""Adapter pencarian YouTube dan YouTube Music.
+
+Urutan:
+  Musik  -> ytmusicapi            -> cadangan Piped / Invidious
+  Semua  -> yt-dlp (extract_flat) -> cadangan Piped / Invidious
+
+Semua fungsi di sini memblokir (jaringan). Panggil dari thread latar belakang.
+"""
+from __future__ import annotations
+
+import re
+import threading
+from dataclasses import dataclass
+
+import requests
+
+UA = {"User-Agent": "Mozilla/5.0 (X11; Linux x86_64) RaaPlay/1.0"}
+TIMEOUT = 7
+
+
+class SearchError(Exception):
+    """Dilempar saat semua sumber gagal (bukan saat hasil kosong)."""
+
+
+@dataclass(frozen=True)
+class Track:
+    video_id: str
+    title: str
+    creator: str
+    duration: int = 0
+    kind: str = "video"      # "music" | "video"
+    thumb: str = ""
+
+    @property
+    def url(self) -> str:
+        return f"https://www.youtube.com/watch?v={self.video_id}"
+
+
+def _seconds(value) -> int:
+    """Terima 215, "215", atau "3:35" / "1:02:03"."""
+    if isinstance(value, (int, float)):
+        return int(value)
+    if isinstance(value, str) and value:
+        try:
+            total = 0
+            for part in value.split(":"):
+                total = total * 60 + int(part)
+            return total
+        except ValueError:
+            return 0
+    return 0
+
+
+def _cover_candidates(track: Track) -> list[str]:
+    urls = []
+    if track.thumb:
+        t = track.thumb
+        if "googleusercontent" in t or "ggpht" in t:
+            t = re.sub(r"=w\d+-h\d+.*$", "=w240-h240-l90-rj", t)
+        urls.append(t)
+    urls.append(f"https://i.ytimg.com/vi/{track.video_id}/mqdefault.jpg")
+    return urls
+
+
+class Resolver:
+    def __init__(self, cfg):
+        self.cfg = cfg
+        self._ytm = None
+        self._lock = threading.Lock()
+
+    # ------------------------------------------------------------ publik
+    def search(self, query: str, scope: str = "all", limit: int | None = None) -> list[Track]:
+        limit = limit or int(self.cfg["search_limit"])
+        primary = self._ytmusic if scope == "music" else self._ytdlp
+        errors: list[str] = []
+
+        try:
+            return primary(query, limit)          # hasil kosong tetap dianggap sukses
+        except Exception as exc:                  # noqa: BLE001 - sumber apa pun boleh gagal
+            errors.append(f"{type(exc).__name__}: {exc}")
+
+        inst = self.cfg["fallback_instances"]
+        for base in inst.get("piped", []):
+            try:
+                return self._piped(base, query, scope, limit)
+            except Exception as exc:              # noqa: BLE001
+                errors.append(f"{base}: {exc}")
+        for base in inst.get("invidious", []):
+            try:
+                return self._invidious(base, query, scope, limit)
+            except Exception as exc:              # noqa: BLE001
+                errors.append(f"{base}: {exc}")
+
+        raise SearchError("; ".join(errors[:3]))
+
+    def fetch_cover_bytes(self, track: Track) -> bytes | None:
+        for url in _cover_candidates(track):
+            try:
+                r = requests.get(url, timeout=TIMEOUT, headers=UA)
+                if r.ok and 0 < len(r.content) < 2_000_000:
+                    return r.content
+            except requests.RequestException:
+                continue
+        return None
+
+    # ----------------------------------------------------------- sumber
+    def _get_ytm(self):
+        with self._lock:
+            if self._ytm is None:
+                from ytmusicapi import YTMusic   # impor malas: hemat RAM saat start
+                self._ytm = YTMusic()
+            return self._ytm
+
+    def _ytmusic(self, query: str, limit: int) -> list[Track]:
+        rows = self._get_ytm().search(query, filter="songs", limit=limit)
+        out = []
+        for r in rows:
+            vid = r.get("videoId")
+            if not vid:
+                continue
+            artists = ", ".join(a["name"] for a in (r.get("artists") or []) if a.get("name"))
+            thumbs = r.get("thumbnails") or []
+            out.append(Track(
+                video_id=vid,
+                title=r.get("title") or "Tanpa judul",
+                creator=artists or "Artis tidak diketahui",
+                duration=_seconds(r.get("duration_seconds") or r.get("duration")),
+                kind="music",
+                thumb=thumbs[-1]["url"] if thumbs else "",
+            ))
+        return out[:limit]
+
+    def _ytdlp(self, query: str, limit: int) -> list[Track]:
+        import yt_dlp                              # impor malas
+        opts = {
+            "quiet": True,
+            "no_warnings": True,
+            "extract_flat": True,                  # tidak mengurai stream tiap hasil
+            "skip_download": True,
+            "noplaylist": True,
+            "socket_timeout": 10,
+        }
+        with yt_dlp.YoutubeDL(opts) as ydl:
+            info = ydl.extract_info(f"ytsearch{limit}:{query}", download=False)
+        out = []
+        for e in (info or {}).get("entries") or []:
+            vid = e.get("id")
+            if not vid or len(str(vid)) != 11:     # buang channel / playlist
+                continue
+            out.append(Track(
+                video_id=vid,
+                title=e.get("title") or "Tanpa judul",
+                creator=e.get("channel") or e.get("uploader") or "Kreator tidak diketahui",
+                duration=_seconds(e.get("duration")),
+                kind="video",
+            ))
+        return out[:limit]
+
+    def _piped(self, base: str, query: str, scope: str, limit: int) -> list[Track]:
+        flt = "music_songs" if scope == "music" else "videos"
+        r = requests.get(f"{base.rstrip('/')}/search", params={"q": query, "filter": flt},
+                         timeout=TIMEOUT, headers=UA)
+        r.raise_for_status()
+        out = []
+        for it in r.json().get("items", []):
+            m = re.search(r"v=([\w-]{11})", it.get("url", ""))
+            if not m:
+                continue
+            out.append(Track(
+                video_id=m.group(1),
+                title=it.get("title") or "Tanpa judul",
+                creator=it.get("uploaderName") or "Kreator tidak diketahui",
+                duration=_seconds(it.get("duration")),
+                kind="music" if scope == "music" else "video",
+            ))
+        return out[:limit]
+
+    def _invidious(self, base: str, query: str, scope: str, limit: int) -> list[Track]:
+        r = requests.get(f"{base.rstrip('/')}/api/v1/search",
+                         params={"q": query, "type": "video"}, timeout=TIMEOUT, headers=UA)
+        r.raise_for_status()
+        out = []
+        for it in r.json():
+            vid = it.get("videoId")
+            if not vid:
+                continue
+            out.append(Track(
+                video_id=vid,
+                title=it.get("title") or "Tanpa judul",
+                creator=it.get("author") or "Kreator tidak diketahui",
+                duration=_seconds(it.get("lengthSeconds")),
+                kind="music" if scope == "music" else "video",
+            ))
+        return out[:limit]

@@ -1,0 +1,167 @@
+/* Warna (@raa_*) disuntikkan dari ui/widgets.py:apply_theme() sebelum file ini dimuat. */
+
+/* ---------- jendela ---------- */
+window.raa-window {
+  background-color: alpha(@raa_bg, 0.94);
+  background-image: none;
+  color: @raa_text;
+  border: 1px solid @raa_line;
+  border-radius: 16px;
+  font-family: "Inter", "Cantarell", "Noto Sans", "DejaVu Sans", sans-serif;
+  font-size: 12px;
+}
+window.raa-window.solid { background-color: @raa_bg; }
+window.raa-window.state-pill { border-radius: 30px; }
+window.raa-window.state-fullscreen {
+  border-radius: 0;
+  border-color: transparent;
+  background-color: #000000;
+}
+
+window.raa-float {
+  background-color: alpha(@raa_card, 0.95);
+  background-image: none;
+  border: 1px solid @raa_line;
+  border-radius: 14px;
+  color: @raa_text;
+  font-family: "Inter", "Cantarell", "Noto Sans", "DejaVu Sans", sans-serif;
+  font-size: 12px;
+}
+window.raa-float.solid { background-color: @raa_card; }
+
+/* ---------- teks ---------- */
+.raa-appname  { color: @raa_text2; font-size: 12px; font-weight: 600; }
+.raa-title    { color: @raa_text;  font-size: 14px; font-weight: 600; }
+.raa-creator  { color: @raa_text2; font-size: 12px; font-weight: 400; }
+.raa-time     { color: @raa_text2; font-size: 11px; font-feature-settings: "tnum"; }
+.raa-marquee  { color: @raa_text;  font-size: 14px; }
+.raa-status   { color: @raa_text2; font-size: 12.5px; }
+
+/* ---------- tombol ---------- */
+button.raa-btn {
+  background-image: none;
+  background-color: transparent;
+  border: none;
+  box-shadow: none;
+  text-shadow: none;
+  color: @raa_text;
+  border-radius: 999px;
+  min-width: 30px;
+  min-height: 30px;
+  padding: 0;
+  outline-offset: -2px;
+}
+button.raa-btn:hover  { background-color: @raa_chip; }
+button.raa-btn:active { background-color: @raa_chip_hover; }
+button.raa-btn:focus  { outline: 2px solid alpha(@raa_accent, 0.7); }
+button.raa-btn:disabled { opacity: 0.35; }
+button.raa-btn.on { color: @raa_accent; }
+
+button.raa-play {
+  background-image: none;
+  background-color: @raa_accent;
+  border: none;
+  box-shadow: none;
+  text-shadow: none;
+  color: #0B0C0E;
+  border-radius: 999px;
+  min-width: 40px;
+  min-height: 40px;
+  padding: 0;
+  outline-offset: 2px;
+}
+button.raa-play:hover { background-color: shade(@raa_accent, 1.12); }
+button.raa-play:focus { outline: 2px solid @raa_text; }
+button.raa-play.small { min-width: 32px; min-height: 32px; }
+
+/* kapsul pilihan: Audio/Video dan Semua/Musik */
+.raa-pill {
+  background-image: none;
+  background-color: transparent;
+  border: 1px solid @raa_line;
+  box-shadow: none;
+  text-shadow: none;
+  color: @raa_text2;
+  border-radius: 999px;
+  padding: 2px 12px;
+  min-height: 22px;
+  font-size: 12px;
+  outline-offset: -2px;
+}
+.raa-pill:hover   { background-color: @raa_chip; color: @raa_text; }
+.raa-pill:checked { background-color: @raa_chip_hover; color: @raa_text; border-color: alpha(@raa_accent, 0.7); }
+.raa-pill:focus   { outline: 2px solid alpha(@raa_accent, 0.7); }
+
+/* ---------- seekbar ---------- */
+scale.raa-seek trough {
+  min-height: 4px;
+  background-color: rgba(255, 255, 255, 0.12);
+  border: none;
+  border-radius: 2px;
+}
+scale.raa-seek highlight {
+  background-image: none;
+  background-color: @raa_accent;
+  border: none;
+  border-radius: 2px;
+}
+scale.raa-seek slider {
+  min-width: 12px;
+  min-height: 12px;
+  margin: -4px;
+  background-image: none;
+  background-color: @raa_text;
+  border: none;
+  border-radius: 6px;
+  box-shadow: none;
+  opacity: 0;
+}
+scale.raa-seek:hover slider,
+scale.raa-seek:active slider,
+scale.raa-seek:focus slider { opacity: 1; }
+
+/* ---------- video ---------- */
+.raa-video-frame { padding: 0 8px 8px 8px; }
+window.state-fullscreen .raa-video-frame { padding: 0; }
+.raa-video { background-color: #000000; }
+
+.raa-controls { padding: 10px 12px 12px 12px; }
+
+/* ---------- modal pencarian ---------- */
+box.raa-modal {
+  background-color: @raa_card;
+  border: 1px solid @raa_line;
+  border-radius: 14px;
+  padding: 12px;
+}
+entry.raa-input {
+  background-image: none;
+  background-color: @raa_chip;
+  color: @raa_text;
+  border: 1px solid @raa_line;
+  border-radius: 12px;
+  box-shadow: none;
+  padding: 6px 10px;
+  min-height: 22px;
+  caret-color: @raa_accent;
+}
+entry.raa-input:focus { border-color: @raa_accent; }
+
+list.raa-chips, list.raa-chips row { background-color: transparent; }
+row.raa-chip {
+  background-color: @raa_chip;
+  border: 1px solid @raa_line;
+  border-radius: 12px;
+  margin: 0 0 6px 0;
+  padding: 8px 12px;
+  outline-offset: -2px;
+}
+row.raa-chip:hover { background-color: @raa_chip_hover; }
+row.raa-chip:focus,
+row.raa-chip:selected { background-color: @raa_chip_hover; outline: 2px solid alpha(@raa_accent, 0.7); }
+.raa-chip-title { color: @raa_text;  font-size: 12.5px; }
+.raa-chip-sub   { color: @raa_text2; font-size: 11.5px; }
+.raa-chip-sub.queued { color: @raa_accent; }
+
+scrollbar slider { background-color: rgba(255, 255, 255, 0.18); border-radius: 4px; min-width: 5px; }
+scrollbar trough { background-color: transparent; }
