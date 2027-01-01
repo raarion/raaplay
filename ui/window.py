@@ -1,6 +1,7 @@
 """Jendela utama RaaPlay: 4 tampilan, geometri otomatis, pintasan, orkestrasi pemutaran."""
 from __future__ import annotations
 
+import logging
 import threading
 
 import gi
@@ -18,7 +19,9 @@ from gi.repository import Gdk, GLib, Gtk  # noqa: E402
 import cairo  # noqa: E402
 
 from core.config import CACHE_DIR  # noqa: E402
+from core.mpris import Mpris  # noqa: E402
 from core.player import Player  # noqa: E402
+from core.session import Session, SessionStore  # noqa: E402
 from ui.search_modal import SearchModal  # noqa: E402
 from ui.widgets import (  # noqa: E402
     AUDIO, ICON_CLOSE, ICON_COLLAPSE, ICON_EXPAND, ICON_MIN, ICON_PAUSE, ICON_PIN,
@@ -26,6 +29,10 @@ from ui.widgets import (  # noqa: E402
     Marquee, square_pixbuf,
 )
 
+log = logging.getLogger("raaplay.window")
+
+SAVE_EVERY = 5           # detik antar simpan sesi otomatis
+VOLUME_STEP = 5
 EXPANDED, PILL, FULL = "expanded", "pill", "fullscreen"
 PILL_H = 60
 MIN_W, MIN_H = 340, 330
@@ -44,6 +51,11 @@ class RaaPlayWindow(Gtk.Window):
         self.queue: list = []
         self.history: list = []
         self.current = None
+        self.store = SessionStore()
+        self.mpris = None
+        self.stopped = False             # True setelah Stop MPRIS, sampai diputar/seek lagi
+        self.volume = int(cfg["volume"])
+        self._resume_pos = 0.0           # posisi lagu saat mpv belum memuat apa pun
 
         self._anchor = None              # (tepi kanan, titik tengah vertikal) pilihan pengguna
         self._applying = False
@@ -65,9 +77,11 @@ class RaaPlayWindow(Gtk.Window):
         self._setup_tray()
         self.show_all()
         self.modal.hide()
+        self._restore_session()
         GLib.idle_add(self._init_player)
         GLib.timeout_add(250, self._tick)
         GLib.timeout_add(150, self._poll_pointer)
+        GLib.timeout_add_seconds(SAVE_EVERY, self.save_session)
 
     # ================================================================ setup
     def _setup_window(self) -> None:
@@ -229,7 +243,8 @@ class RaaPlayWindow(Gtk.Window):
         c = self.controls
         c.on_prev, c.on_next = self.prev_track, self.next_track
         c.on_toggle = self.toggle_play
-        c.on_seek = lambda s: self.player and self.player.seek_abs(s)
+        c.on_seek = self.seek_to
+        c.on_volume = self.set_volume_level
         c.on_mode = lambda m: self._switch_mode(m)
         c.on_fullscreen = self.toggle_fullscreen
 
@@ -252,6 +267,7 @@ class RaaPlayWindow(Gtk.Window):
                 xid = gdkwin.get_xid()
             self.player = Player(self.cfg, wid=xid, on_end=lambda failed: GLib.idle_add(self._on_track_end, failed))
         except Exception as exc:                            # noqa: BLE001
+            log.critical("Pemutar gagal dibuat (%s). Cek libmpv2 dan python-mpv.", exc, exc_info=True)
             dlg = Gtk.MessageDialog(
                 transient_for=self, modal=True, message_type=Gtk.MessageType.ERROR,
                 buttons=Gtk.ButtonsType.CLOSE, text="RaaPlay tidak bisa memulai pemutar",
@@ -261,8 +277,11 @@ class RaaPlayWindow(Gtk.Window):
             dlg.destroy()
             self.app.quit()
             return False
+        self.player.set_volume(self.volume)
+        self.mpris = Mpris(self)
         self._apply_state()
         self._update_nav()
+        self._tick()
         return False
 
     # ============================================================ geometri
@@ -552,9 +571,15 @@ class RaaPlayWindow(Gtk.Window):
         menu.popup(None, None, Gtk.StatusIcon.position_menu, icon, button, time)
 
     def quit_app(self) -> None:
+        """Ini berfungsi untuk menyimpan config + sesi lalu menutup mpv dan jendela."""
+        if self.mpris:
+            self.mpris.close()
+            self.mpris = None
+        self.save_session()                                  # harus sebelum mpv dimatikan
         self.cfg.save()
         if self.player:
             self.player.shutdown()
+            self.player = None
         self.float.destroy()
         self.app.quit()
 
@@ -587,6 +612,8 @@ class RaaPlayWindow(Gtk.Window):
             self.toggle_pill()
         elif low == "f":
             self.toggle_fullscreen()
+        elif name in ("Up", "Down") and not self.modal.is_open():
+            self.set_volume_level(self.volume + (VOLUME_STEP if name == "Up" else -VOLUME_STEP))
         else:
             return False
         return True
@@ -637,55 +664,156 @@ class RaaPlayWindow(Gtk.Window):
     def _modal_queue(self, track) -> None:
         self.queue.append(track)
         self._update_nav()
+        self.save_session()
 
     # =========================================================== pemutaran
-    def play_track(self, track, from_history: bool = False) -> None:
+    def play_track(self, track, from_history: bool = False, start: float = 0.0) -> None:
+        """Ini berfungsi untuk memutar lagu; terkait antrean, riwayat, cover, dan sesi."""
         if self.player is None:
+            log.warning("Pemutar belum siap, permintaan putar diabaikan. Coba lagi sebentar.")
             return
         if self.current is not None and not from_history:
             self.history.append(self.current)
             del self.history[:-50]
         self.current = track
-        self.player.play(track, self.mode, height=self._quality_for_state())
+        self._resume_pos = start
+        self.stopped = False
+        self.player.play(track, self.mode, start=start, height=self._quality_for_state())
+        self._show_track(track)
+        self._update_nav()
+        self.save_session()
+
+    def _show_track(self, track) -> None:
+        """Ini berfungsi untuk mengisi judul, kreator, marquee pill, dan cover."""
         self.title_lbl.set_text(track.title)
         self.creator_lbl.set_text(track.creator)
         self.marquee.set_text(track.title, track.creator)
         self._fetch_cover(track)
-        self._update_nav()
 
     def toggle_play(self) -> None:
+        """Ini berfungsi untuk putar/jeda; sesi yang dipulihkan mulai dari posisi tersimpan."""
         if self.player is None:
             return
         if self.current is None:
-            self.open_search()
-        elif self.player.idle:
-            self.play_track(self.current, from_history=True)  # lagu sudah selesai: putar ulang
+            if self.queue:
+                self.next_track()
+            else:
+                self.open_search()
+        elif not self.player.active:             # habis dipulihkan, selesai, atau gagal
+            self.play_track(self.current, from_history=True, start=self._resume_pos)
         else:
+            self.stopped = False
             self.player.toggle_pause()
+            self.save_session()
         self._tick()
 
     def next_track(self) -> None:
-        if self.queue:
+        """Ini berfungsi untuk memutar item antrean terdepan."""
+        if self.queue and self.player:
             self.play_track(self.queue.pop(0))
+            self.save_session()
 
     def prev_track(self) -> None:
+        """Ini berfungsi untuk ulang dari awal (> 5 dtk) atau mundur ke riwayat."""
         if not self.player or self.current is None:
             return
-        if (self.player.time_pos or 0) > 5 or not self.history:
-            self.player.seek_abs(0)
+        if self._position() > 5 or not self.history:
+            self.seek_to(0)
             return
         prev = self.history.pop()
         self.queue.insert(0, self.current)                   # "Berikutnya" kembali ke lagu tadi
         self.play_track(prev, from_history=True)
 
+    def seek_to(self, seconds: float) -> None:
+        """Ini berfungsi untuk seek dari seekbar, termasuk saat lagu belum dimuat."""
+        if self.player is None or self.current is None:
+            return
+        if self.player.active:
+            self.player.seek_abs(seconds)
+        else:
+            self._resume_pos = max(0.0, float(seconds))
+        self.stopped = False
+        if self.mpris:
+            self.mpris.seeked(max(0.0, float(seconds)))
+        self._tick()
+
+    def play(self) -> None:
+        """Ini berfungsi untuk perintah Play MPRIS (tidak menjeda bila sudah berjalan)."""
+        if self.player and (not self.player.active or self.player.paused):
+            self.toggle_play()
+
+    def pause(self) -> None:
+        """Ini berfungsi untuk perintah Pause MPRIS."""
+        if self.player and self.player.active and not self.player.paused:
+            self.toggle_play()
+
+    def stop(self) -> None:
+        """Ini berfungsi untuk perintah Stop MPRIS: lepas stream, posisi kembali ke 0."""
+        if self.player is None or self.current is None:
+            return
+        self.player.stop()
+        self.stopped, self._resume_pos = True, 0.0
+        self.save_session()
+        self._tick()
+
+    def raise_window(self) -> None:
+        """Ini berfungsi untuk Raise MPRIS: tampilkan jendela dari tray/minimize."""
+        self.show()
+        self.deiconify()
+        self.present()
+        self._queue_popup_sync()
+
+    def set_volume_level(self, value: float) -> None:
+        """Ini berfungsi untuk satu pintu volume: slider, panah atas/bawah, sesi (nanti MPRIS)."""
+        self.volume = max(0, min(100, int(round(value))))
+        if self.player:
+            self.player.set_volume(self.volume)
+        self.controls.set_volume(self.volume)
+
+    # ---------------------------------------------------------------- sesi
+    def _position(self) -> float:
+        """Ini berfungsi untuk posisi efektif: dari mpv jika aktif, jika tidak dari _resume_pos."""
+        if self.player and self.player.active:
+            return self.player.position
+        return self._resume_pos
+
+    def _restore_session(self) -> None:
+        """Ini berfungsi untuk memulihkan sesi dalam keadaan jeda (tanpa memuat stream)."""
+        s = self.store.load(default_volume=self.volume)
+        self.queue, self.history, self.current = s.queue, s.history, s.current
+        self._resume_pos, self.volume = s.position, s.volume
+        self.controls.set_volume(self.volume)
+        if self.current:
+            self._show_track(self.current)
+        log.info("Sesi dipulihkan: antrean=%d, posisi=%.0f dtk, volume=%d.",
+                 len(self.queue), self._resume_pos, self.volume)
+
+    def save_session(self) -> bool:
+        """Ini berfungsi untuk menyimpan sesi; dipanggil timer, aksi pengguna, dan saat keluar.
+
+        Mengembalikan True agar timer GLib tetap berjalan.
+        """
+        if self.player is not None:              # None saat belum siap / sudah ditutup
+            if self.player.active:
+                self._resume_pos = self.player.position
+            self.store.save(Session(self.queue, self.history, self.current, self._resume_pos, self.volume))
+        return True
+
     def _on_track_end(self, failed: bool) -> bool:
+        if self.player is None:
+            return False
+        self._resume_pos = self.player.position if failed else 0.0
         if failed:
+            log.error("Gagal memutar %s. Perbarui yt-dlp atau cek koneksi.",
+                      self.current.video_id if self.current else "?")
             self.creator_lbl.set_text("Gagal memutar. Perbarui yt-dlp, lalu coba lagi.")
         if self.queue:
             self.next_track()
+        self.save_session()
         return False
 
     def _update_nav(self) -> None:
+        """Ini berfungsi untuk mengaktifkan tombol Prev/Next sesuai lagu aktif dan antrean."""
         self.controls.set_nav(can_prev=self.current is not None, can_next=bool(self.queue))
 
     def _set_idle_text(self) -> None:
@@ -723,7 +851,11 @@ class RaaPlayWindow(Gtk.Window):
     def _tick(self) -> bool:
         if self.player is None or not self.get_visible() or self._iconified:
             return True
-        pos, dur, paused = self.player.time_pos, self.player.duration, self.player.paused
+        if self.player.active:
+            pos, dur, paused = self.player.position, self.player.duration, self.player.paused
+        else:                                    # dipulihkan / selesai: tampilkan posisi tersimpan
+            track = self.current
+            pos, dur, paused = self._resume_pos, (track.duration if track else None), True
         self.controls.update(pos, dur, paused)
         self.pill_play.set_icon(ICON_PLAY if paused else ICON_PAUSE)
         self.pill_cover.set_progress((pos / dur) if (pos and dur) else 0.0)

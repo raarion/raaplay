@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import copy
 import json
+import logging
 import os
 import re
 from pathlib import Path
@@ -33,6 +34,8 @@ DEFAULTS = {
     },
 }
 
+log = logging.getLogger("raaplay.config")
+
 _HEX = re.compile(r"^#[0-9a-fA-F]{6}$")
 
 
@@ -42,7 +45,10 @@ class Config(dict):
         cfg = cls(copy.deepcopy(DEFAULTS))
         try:
             data = json.loads(CONFIG_FILE.read_text(encoding="utf-8"))
-        except (OSError, ValueError):
+        except FileNotFoundError:
+            data = {}
+        except (OSError, ValueError) as exc:
+            log.warning("Config %s tidak terbaca (%s). Dipakai nilai bawaan; perbaiki JSON-nya.", CONFIG_FILE, exc)
             data = {}
         if isinstance(data, dict):
             for key, default in DEFAULTS.items():
@@ -72,5 +78,5 @@ class Config(dict):
             tmp = CONFIG_FILE.with_suffix(".tmp")
             tmp.write_text(json.dumps(self, indent=2, ensure_ascii=False), encoding="utf-8")
             os.replace(tmp, CONFIG_FILE)
-        except OSError:
-            pass
+        except OSError as exc:
+            log.error("Gagal menyimpan config ke %s (%s). Cek ruang disk dan izin folder.", CONFIG_FILE, exc)

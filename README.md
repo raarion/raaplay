@@ -28,7 +28,7 @@ python-mpv, yt-dlp, ytmusicapi, requests.
 
 ## Pintasan
 
-Spasi putar/jeda, Ctrl+K cari, M Audio/Video, P Expanded/Pill, F layar penuh (mode Video), Esc tutup modal / keluar fullscreen, Ctrl+Q keluar.
+Spasi putar/jeda, panah atas/bawah volume, Ctrl+K cari, M Audio/Video, P Expanded/Pill, F layar penuh (mode Video), Esc tutup modal / keluar fullscreen, Ctrl+Q keluar.
 Pada hasil: klik kiri putar, klik kanan atau Shift+Klik masuk antrean.
 
 ## Konfigurasi `~/.config/raaplay/config.json`
@@ -38,6 +38,18 @@ Pada hasil: klik kiri putar, klik kanan atau Shift+Klik masuk antrean.
 - `always_on_top`, `minimize_to_tray`, `type_hint` (`normal` tampil di taskbar, `utility` tidak).
 - `vo`: ganti ke `"x11"` jika GPU/driver bermasalah. `hwdec`: `"no"` jika video hijau/berkedip.
 - `fallback_instances`: daftar Piped/Invidious. Instance publik sering mati; ganti sesuai kebutuhan.
+
+## Kontrol desktop (MPRIS)
+
+Tombol media, plugin audio panel Xfce (aktifkan kontrol pemutar media), dan `playerctl -p raaplay` mengontrol RaaPlay. Perilaku di lock screen bergantung pada screensaver yang dipakai.
+
+Pemutaran YouTube butuh Deno; sudah masuk `requirements.txt` (sekitar 95 MB).
+
+## Sesi dan log
+
+- Antrean, lagu terakhir, posisi, dan volume disimpan di `~/.local/state/raaplay/session.json`; dibuka lagi dalam keadaan jeda.
+- Log: `~/.local/state/raaplay/raaplay.log`. Detail: `RAAPLAY_LOG=DEBUG ./run.sh`.
+- `volume` di config hanya nilai awal sebelum ada sesi.
 
 ## Perilaku yang perlu diketahui
 

@@ -18,7 +18,7 @@ fi
 echo "==> 2/4  Virtualenv (--system-site-packages agar PyGObject dari APT terbaca)"
 python3 -m venv --system-site-packages .venv
 .venv/bin/pip install --upgrade pip
-.venv/bin/pip install -r requirements.txt
+.venv/bin/pip install -U -r requirements.txt   # -U: jangan puas dengan yt-dlp lama bawaan apt
 
 echo "==> 3/4  Cek impor"
 .venv/bin/python - <<'PY'

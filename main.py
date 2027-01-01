@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """RaaPlay - pemutar YouTube / YouTube Music ringan untuk Linux Mint Xfce (GTK3 + libmpv)."""
+import logging
 import os
 import signal
 import sys
@@ -16,6 +17,7 @@ from gi.repository import Gio, GLib, Gtk  # noqa: E402
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from core.config import Config          # noqa: E402
+from core.log import setup_logging      # noqa: E402
 from core.resolver import Resolver      # noqa: E402
 from ui.widgets import apply_theme      # noqa: E402
 from ui.window import RaaPlayWindow     # noqa: E402
@@ -44,10 +46,28 @@ class RaaPlayApp(Gtk.Application):
             self.win.toggle_visibility() if not self.win.get_visible() else self.win.present()
 
 
+    def do_shutdown(self):
+        """Ini berfungsi untuk jaring pengaman: simpan sesi bila aplikasi ditutup GTK."""
+        if self.win is not None:
+            self.win.save_session()
+        Gtk.Application.do_shutdown(self)
+
+    def request_quit(self, signame="signal"):
+        """Ini berfungsi untuk keluar rapi saat menerima sinyal (logout, Ctrl+C, kill)."""
+        logging.getLogger("raaplay.app").info("Menerima %s, menyimpan sesi lalu keluar.", signame)
+        if self.win is not None:
+            self.win.quit_app()
+        else:
+            self.quit()
+        return False
+
+
 def main():
+    """Ini berfungsi untuk entry point: pasang log, jalankan aplikasi, hubungkan sinyal OS."""
+    setup_logging()
     app = RaaPlayApp()
-    GLib.unix_signal_add(GLib.PRIORITY_DEFAULT, signal.SIGINT, app.quit)
-    GLib.unix_signal_add(GLib.PRIORITY_DEFAULT, signal.SIGTERM, app.quit)
+    for sig in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
+        GLib.unix_signal_add(GLib.PRIORITY_DEFAULT, sig, app.request_quit, sig.name)
     return app.run(sys.argv)
 
 

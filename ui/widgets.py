@@ -285,7 +285,7 @@ class ControlsBar(Gtk.Box):
         super().__init__(orientation=Gtk.Orientation.VERTICAL, spacing=6)
         self.get_style_context().add_class("raa-controls")
         self.on_prev = self.on_toggle = self.on_next = self.on_fullscreen = None
-        self.on_seek = self.on_mode = None
+        self.on_seek = self.on_mode = self.on_volume = None
         self._dragging = False
         self._updating = False
         self._silent = False
@@ -334,8 +334,16 @@ class ControlsBar(Gtk.Box):
         self.play_btn.connect("clicked", lambda *_: self.on_toggle and self.on_toggle())
         self.next_btn.connect("clicked", lambda *_: self.on_next and self.on_next())
 
-        right = Gtk.Box()
+        right = Gtk.Box(spacing=4)
         right.set_halign(Gtk.Align.END)
+        # slider inline (bukan popover: popover terpotong di jendela kontrol video yang pendek)
+        self.vol = Gtk.Scale.new_with_range(Gtk.Orientation.HORIZONTAL, 0, 100, 5)
+        self.vol.set_draw_value(False)
+        self.vol.set_size_request(60, -1)
+        self.vol.set_can_focus(False)
+        self.vol.get_style_context().add_class("raa-seek")
+        self.vol.connect("value-changed", self._volume_changed)
+        right.pack_start(self.vol, False, False, 0)
         self.fs_btn = IconButton(ICON_FULL, "Layar penuh (F)")
         self.fs_btn.set_no_show_all(True)
         self.fs_btn.connect("clicked", lambda *_: self.on_fullscreen and self.on_fullscreen())
@@ -380,11 +388,23 @@ class ControlsBar(Gtk.Box):
         finally:
             self._updating = False
 
+    def set_volume(self, volume: int) -> None:
+        """Ini berfungsi untuk menyamakan slider dengan RaaPlayWindow.volume tanpa memicu callback."""
+        self._silent = True
+        self.vol.set_value(volume)
+        self.vol.set_tooltip_text(f"Volume {volume}% (panah atas/bawah)")
+        self._silent = False
+
     def set_nav(self, can_prev: bool, can_next: bool) -> None:
         self.prev_btn.set_sensitive(can_prev)
         self.next_btn.set_sensitive(can_next)
 
     # --- sinyal internal
+    def _volume_changed(self, scale) -> None:
+        """Ini berfungsi untuk meneruskan geser/scroll slider ke RaaPlayWindow.set_volume_level."""
+        if not self._silent and self.on_volume:
+            self.on_volume(scale.get_value())
+
     def _mode_toggled(self, btn, mode) -> None:
         if btn.get_active() and not self._silent and self.on_mode:
             self.on_mode(mode)

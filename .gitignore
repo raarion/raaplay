@@ -29,6 +29,10 @@ pip-delete-this-directory.txt
 .DS_Store
 Thumbs.db
 
+# Node / Rust (jaga-jaga)
+node_modules/
+target/
+
 # Logs
 *.log
 

@@ -6,6 +6,8 @@ mpv, jadi UI wajib memindahkannya ke thread utama (GLib.idle_add).
 from __future__ import annotations
 
 import locale
+import logging
+import re
 import shutil
 import sys
 from pathlib import Path
@@ -17,14 +19,18 @@ except (ImportError, OSError) as exc:          # OSError = libmpv.so tidak ditem
     mpv = None
     MPV_ERROR = exc
 
+log = logging.getLogger("raaplay.player")
+
 AUDIO_FORMAT = "bestaudio/best"
+# Jalur cepat: client YouTube tanpa JS (Deno tidak dijalankan). Keterkaitan: Player._load/_handle_end.
+JSLESS_OPTS = "extractor-args=youtube:player_client=visionos;player_skip=js"
 
 
 def video_format(height: int) -> str:
     """Utamakan H.264 (avc1): decode-nya jauh lebih ringan daripada VP9/AV1 di CPU lawas."""
     return (
-        f"bestvideo[height<={height}][vcodec^=avc1]+bestaudio[ext=m4a]/"
-        f"bestvideo[height<={height}]+bestaudio/"
+        f"bestvideo[height<={height}][vcodec^=avc1]+bestaudio/"
+        f"bestvideo[height<={height}][vcodec!^=av01]+bestaudio/"   # AV1 tanpa hwdec = CPU berat
         f"best[height<={height}]/best"
     )
 
@@ -59,14 +65,24 @@ class Player:
         self._height = int(cfg["video_quality"])
         self._pending_seek: float | None = None
         self.current = None
+        self._loading = False       # True sejak loadfile sampai file-loaded / gagal
+        self._last_pos = 0.0        # posisi valid terakhir (dipakai saat time_pos masih None)
+        self._jsless = True         # False saat mengulang lewat Deno setelah jalur cepat gagal
+        self._start = 0.0           # posisi awal pemuatan terakhir (dipakai saat mengulang)
 
         ytdlp = shutil.which("yt-dlp") or str(Path(sys.prefix) / "bin" / "yt-dlp")
+        # runtime JS wajib untuk YouTube; "deno" dari pip ada di .venv/bin (PATH diatur run.sh)
+        runtime = shutil.which("deno")
+        log.info("yt-dlp: %s | deno: %s", ytdlp, runtime or "tidak ada")
+        if not runtime:
+            log.warning("Deno tidak ditemukan. Jalankan: .venv/bin/pip install -U 'yt-dlp[default]' deno")
         opts = dict(
             vo=cfg["vo"],
             hwdec=cfg["hwdec"],
             ytdl="yes",                             # libmpv: hook yt-dlp mati secara bawaan
             ytdl_format=AUDIO_FORMAT,
-            script_opts=f"ytdl_hook-ytdl_path={ytdlp}",
+            # try_ytdl_first: jangan buang waktu membuka halaman YouTube mentah sebelum yt-dlp
+            script_opts=f"ytdl_hook-ytdl_path={ytdlp},ytdl_hook-try_ytdl_first=yes",
             input_default_bindings="no",            # tombol & mouse ditangani GTK, bukan mpv
             input_vo_keyboard="no",
             input_cursor="no",
@@ -79,6 +95,8 @@ class Player:
             cache="yes",
             demuxer_max_bytes="32MiB",              # batas RAM buffer
             demuxer_max_back_bytes="8MiB",
+            log_handler=self._handle_mpv_log,
+            loglevel="warn",
         )
         if wid:
             opts["wid"] = str(int(wid))
@@ -86,6 +104,7 @@ class Player:
         self._apply_format()
         self._mpv.event_callback("file-loaded")(self._handle_loaded)
         self._mpv.event_callback("end-file")(self._handle_end)
+        self._mpv.event_callback("playback-restart")(self._handle_audio_out)
 
     # ------------------------------------------------------------ properti
     @property
@@ -120,6 +139,30 @@ class Player:
         except Exception:                           # noqa: BLE001
             return True
 
+    @property
+    def active(self) -> bool:
+        """Ini berfungsi untuk tahu apakah ada lagu sedang dimuat/dimainkan (dipakai ui/window.py)."""
+        return self._loading or (self.current is not None and not self.idle)
+
+    @property
+    def position(self) -> float:
+        """Ini berfungsi untuk posisi yang aman disimpan, juga saat stream masih loading.
+
+        Keterkaitan: set_mode, set_quality, dan RaaPlayWindow._snapshot (sesi).
+        """
+        if not self._loading:
+            now = self.time_pos
+            if now is not None:
+                self._last_pos = max(0.0, now)
+        return self._last_pos
+
+    def set_volume(self, volume: int) -> None:
+        """Ini berfungsi untuk mengatur volume mpv 0-100 (dipanggil RaaPlayWindow.set_volume_level)."""
+        try:
+            self._mpv.volume = max(0, min(100, int(volume)))
+        except Exception as exc:                    # noqa: BLE001
+            log.warning("Volume gagal diubah (%s). Cek perangkat audio lalu coba lagi.", exc)
+
     # ------------------------------------------------------------- kontrol
     def play(self, track, mode=None, start=0.0, height=None, keep_pause=False):
         if mode:
@@ -127,20 +170,49 @@ class Player:
         if height:
             self._height = int(height)
         self.current = track
-        self._pending_seek = start if start and start > 1 else None
-        self._apply_format()
+        self._jsless = True                     # setiap lagu dicoba lewat jalur cepat dulu
         if not keep_pause:
             self._mpv.pause = False
-        self._mpv.loadfile(track.url)
+        self._load(start)
+
+    def _load(self, start: float) -> None:
+        """Ini berfungsi untuk memuat self.current ke mpv.
+
+        Keterkaitan: play() dan percobaan ulang di _handle_end(); memakai _jsless dan _apply_format.
+        """
+        self._start = start
+        self._pending_seek = start if start and start > 1 else None
+        self._last_pos = float(self._pending_seek or 0.0)
+        self._loading = True
+        self._apply_format()
+        try:
+            self._mpv["ytdl-raw-options"] = JSLESS_OPTS if self._jsless else ""
+        except Exception as exc:                    # noqa: BLE001
+            log.warning("Opsi yt-dlp gagal diset (%s). Pemutaran memakai jalur bawaan.", exc)
+        log.info("Memuat %s (mode=%s, jalur=%s).", self.current.video_id, self._mode,
+                 "cepat" if self._jsless else "Deno")
+        self._mpv.loadfile(self.current.url)
 
     def toggle_pause(self) -> None:
         self._mpv.pause = not self.paused
 
+    def stop(self) -> None:
+        """Ini berfungsi untuk melepas stream (dipakai RaaPlayWindow.stop)."""
+        self._loading, self._pending_seek, self._last_pos = False, None, 0.0
+        try:
+            self._mpv.command("stop")
+        except Exception as exc:                    # noqa: BLE001
+            log.warning("Stop gagal (%s). Jika suara masih jalan, tutup aplikasi.", exc)
+
     def seek_abs(self, seconds: float) -> None:
+        """Ini berfungsi untuk lompat posisi; saat loading, lompatan ditunda sampai _handle_loaded."""
+        if self._loading:
+            self._pending_seek = self._last_pos = max(0.0, float(seconds))
+            return
         try:
             self._mpv.seek(max(0.0, float(seconds)), "absolute")
-        except Exception:                           # noqa: BLE001
-            pass
+        except Exception as exc:                    # noqa: BLE001
+            log.warning("Seek ke %.1f dtk gagal (%s). Tunggu stream siap lalu coba lagi.", seconds, exc)
 
     def set_mode(self, mode: str, height: int | None = None) -> None:
         """Ganti Audio <-> Video: posisi disimpan, aliran baru dimuat, lalu di-seek kembali."""
@@ -149,8 +221,8 @@ class Player:
         if mode == self._mode:
             return
         self._mode = mode
-        if self.current is not None:
-            self.play(self.current, start=self.time_pos or 0.0, keep_pause=True)
+        if self.active:                                # lagu yang sudah selesai tidak diputar ulang
+            self.play(self.current, start=self.position, keep_pause=True)
         else:
             self._apply_format()
 
@@ -159,8 +231,8 @@ class Player:
         if height == self._height:
             return
         self._height = height
-        if self._mode == self.VIDEO and self.current is not None:
-            self.play(self.current, start=self.time_pos or 0.0, keep_pause=True)
+        if self._mode == self.VIDEO and self.active:
+            self.play(self.current, start=self.position, keep_pause=True)
 
     def shutdown(self) -> None:
         try:
@@ -186,7 +258,33 @@ class Player:
     def _handle_loaded(self, _event) -> None:
         if self._pending_seek is not None:
             target, self._pending_seek = self._pending_seek, None
+            self._loading = False
             self.seek_abs(target)
+        self._loading = False
+        self._log_tracks()
+
+    def _handle_audio_out(self, _event) -> None:
+        """Ini berfungsi untuk mencatat keadaan keluaran audio tiap pemutaran mulai/lompat.
+
+        Keterkaitan: event playback-restart didaftarkan di __init__; melengkapi _log_tracks.
+        """
+        try:
+            out = self._mpv.audio_out_params or {}
+            log.info("Keluaran audio: ao=%s codec=%s %s Hz, %s kanal.", self._mpv.current_ao,
+                     self._mpv.audio_codec_name, out.get("samplerate"), out.get("channel-count"))
+        except Exception as exc:                    # noqa: BLE001
+            log.warning("Status keluaran audio tidak terbaca (%s). Pemutaran tetap lanjut.", exc)
+
+    def _log_tracks(self) -> None:
+        """Ini berfungsi untuk mencatat codec terpilih; diagnosis video bisu atau CPU tinggi."""
+        try:
+            chosen = {t["type"]: t.get("codec") for t in self._mpv.track_list if t.get("selected")}
+            log.info("Track dipakai: video=%s audio=%s mute=%s volume=%s", chosen.get("video"),
+                     chosen.get("audio"), self._mpv.mute, self._mpv.volume)
+            if "audio" not in chosen:
+                log.warning("Tidak ada track audio. Kirim log ini dan hasil 'yt-dlp -F' lagu tersebut.")
+        except Exception as exc:                    # noqa: BLE001
+            log.warning("Daftar track tidak terbaca (%s). Pemutaran tetap lanjut.", exc)
 
     def _handle_end(self, event) -> None:
         try:
@@ -198,5 +296,23 @@ class Player:
             reason = reason.decode(errors="ignore")
         finished = reason in (0, "eof")
         failed = reason in (4, "error")
+        if finished or failed:                      # "stop" = diganti lagu lain: biarkan _loading
+            self._loading = False
+        if failed and self._jsless and self.current is not None:
+            self._jsless = False                    # ulangi sekali lewat Deno
+            log.warning("Jalur cepat gagal untuk %s, mengulang lewat Deno (lebih lambat).",
+                        self.current.video_id)
+            self._load(self._start)
+            return
         if (finished or failed) and self._on_end:
             self._on_end(failed)
+
+    def _handle_mpv_log(self, level: str, component: str, message: str) -> None:
+        """Ini berfungsi untuk meneruskan error libmpv/yt-dlp ke log aplikasi (tanpa URL stream)."""
+        clean = re.sub(r"(https?://[^\s?]+)\?\S+", r"\1?...", message.strip())
+        if component.startswith("ao"):
+            hint = "Cek perangkat audio (pavucontrol) dan PulseAudio/PipeWire."
+        else:
+            hint = "Cek koneksi; jika soal yt-dlp: .venv/bin/pip install -U 'yt-dlp[default]' deno"
+        emit = log.warning if level == "warn" else log.error
+        emit("mpv/%s (%s): %s. %s", component, level, clean, hint)
