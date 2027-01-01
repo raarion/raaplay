@@ -69,6 +69,7 @@ class Player:
         self._last_pos = 0.0        # posisi valid terakhir (dipakai saat time_pos masih None)
         self._jsless = True         # False saat mengulang lewat Deno setelah jalur cepat gagal
         self._start = 0.0           # posisi awal pemuatan terakhir (dipakai saat mengulang)
+        self._check_mute = False    # True tiap memuat lagu: cek bisu dari server audio
 
         ytdlp = shutil.which("yt-dlp") or str(Path(sys.prefix) / "bin" / "yt-dlp")
         # runtime JS wajib untuk YouTube; "deno" dari pip ada di .venv/bin (PATH diatur run.sh)
@@ -88,6 +89,7 @@ class Player:
             input_cursor="no",
             osc="no",
             cursor_autohide="no",
+            audio_client_name="RaaPlay",           # nama stream di PipeWire/Pulse (bukan "mpv")
             idle="yes",
             keep_open="no",
             force_window="no",
@@ -184,6 +186,7 @@ class Player:
         self._pending_seek = start if start and start > 1 else None
         self._last_pos = float(self._pending_seek or 0.0)
         self._loading = True
+        self._check_mute = True
         self._apply_format()
         try:
             self._mpv["ytdl-raw-options"] = JSLESS_OPTS if self._jsless else ""
@@ -272,8 +275,26 @@ class Player:
             out = self._mpv.audio_out_params or {}
             log.info("Keluaran audio: ao=%s codec=%s %s Hz, %s kanal.", self._mpv.current_ao,
                      self._mpv.audio_codec_name, out.get("samplerate"), out.get("channel-count"))
+            self._unmute_stream()
         except Exception as exc:                    # noqa: BLE001
             log.warning("Status keluaran audio tidak terbaca (%s). Pemutaran tetap lanjut.", exc)
+
+    def _unmute_stream(self) -> None:
+        """Ini berfungsi untuk membuka bisu stream yang dipulihkan server audio (PipeWire/Pulse).
+
+        Keterkaitan: dipanggil _handle_audio_out sekali per pemuatan (_check_mute dari _load),
+        jadi mute manual di mixer saat lagu sedang jalan tidak dilawan.
+        """
+        if not self._check_mute:
+            return
+        try:
+            if self._mpv.ao_mute:
+                self._mpv.ao_mute = False
+                log.warning("Stream RaaPlay dibisukan server audio, sudah dibuka. "
+                            "Jika berulang, cek tab Playback di pavucontrol.")
+            self._check_mute = False
+        except Exception as exc:                    # noqa: BLE001
+            log.warning("Status bisu stream tidak bisa dicek (%s). Cek mute di pavucontrol.", exc)
 
     def _log_tracks(self) -> None:
         """Ini berfungsi untuk mencatat codec terpilih; diagnosis video bisu atau CPU tinggi."""
