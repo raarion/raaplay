@@ -9,6 +9,7 @@ import locale
 import logging
 import re
 import shutil
+import time
 import sys
 from pathlib import Path
 
@@ -26,13 +27,27 @@ AUDIO_FORMAT = "bestaudio/best"
 JSLESS_OPTS = "extractor-args=youtube:player_client=visionos;player_skip=js"
 
 
-def video_format(height: int) -> str:
-    """Utamakan H.264 (avc1): decode-nya jauh lebih ringan daripada VP9/AV1 di CPU lawas."""
-    return (
+def video_format(height: int, prefer_hls: bool = False) -> str:
+    """Ini berfungsi untuk selector yt-dlp mode video (dipakai Player._apply_format).
+
+    H.264 (avc1) diutamakan: decode-nya jauh lebih ringan daripada VP9/AV1 di CPU lawas.
+    prefer_hls=True (jalur cepat) mendahulukan HLS lewat hls_first().
+    """
+    chain = (
         f"bestvideo[height<={height}][vcodec^=avc1]+bestaudio/"
         f"bestvideo[height<={height}][vcodec!^=av01]+bestaudio/"   # AV1 tanpa hwdec = CPU berat
         f"best[height<={height}]/best"
     )
+    return hls_first(height, chain) if prefer_hls else chain
+
+
+def hls_first(height: int, fallback: str) -> str:
+    """Ini berfungsi untuk mendahulukan HLS (m3u8) di jalur cepat video; HTTPS di sana sering 403.
+
+    Keterkaitan: dipakai video_format; bila HLS tak ada, yt-dlp lanjut ke fallback di panggilan yang sama.
+    """
+    return (f"bestvideo[height<={height}][vcodec^=avc1][protocol^=m3u8]+bestaudio[protocol^=m3u8]/"
+            + fallback)
 
 
 def _find(obj, key):
@@ -69,6 +84,7 @@ class Player:
         self._last_pos = 0.0        # posisi valid terakhir (dipakai saat time_pos masih None)
         self._jsless = True         # False saat mengulang lewat Deno setelah jalur cepat gagal
         self._start = 0.0           # posisi awal pemuatan terakhir (dipakai saat mengulang)
+        self._load_began = 0.0      # waktu mulai memuat, untuk log durasi
         self._check_mute = False    # True tiap memuat lagu: cek bisu dari server audio
 
         ytdlp = shutil.which("yt-dlp") or str(Path(sys.prefix) / "bin" / "yt-dlp")
@@ -98,7 +114,8 @@ class Player:
             demuxer_max_bytes="32MiB",              # batas RAM buffer
             demuxer_max_back_bytes="8MiB",
             log_handler=self._handle_mpv_log,
-            loglevel="warn",
+            # RAAPLAY_LOG=DEBUG: pesan rinci mpv + jam, untuk melihat tahap yang lambat
+            loglevel="v" if log.isEnabledFor(logging.DEBUG) else "warn",
         )
         if wid:
             opts["wid"] = str(int(wid))
@@ -183,11 +200,19 @@ class Player:
         Keterkaitan: play() dan percobaan ulang di _handle_end(); memakai _jsless dan _apply_format.
         """
         self._start = start
-        self._pending_seek = start if start and start > 1 else None
-        self._last_pos = float(self._pending_seek or 0.0)
+        self._pending_seek = None              # hanya diisi bila pengguna seek saat loading
+        self._last_pos = float(start) if start and start > 1 else 0.0
+        if self._jsless:                       # percobaan ulang ikut dihitung dari awal
+            self._load_began = time.monotonic()
         self._loading = True
         self._check_mute = True
         self._apply_format()
+        try:
+            # mulai langsung di posisi tujuan: sekali buffering, bukan muat dari 0 lalu seek
+            self._mpv["start"] = f"{self._last_pos:.1f}" if self._last_pos else "none"
+        except Exception as exc:                    # noqa: BLE001
+            log.warning("Posisi awal gagal diset (%s), dipakai seek setelah termuat.", exc)
+            self._pending_seek = self._last_pos or None
         try:
             self._mpv["ytdl-raw-options"] = JSLESS_OPTS if self._jsless else ""
         except Exception as exc:                    # noqa: BLE001
@@ -248,7 +273,7 @@ class Player:
         if self._mode == self.AUDIO:
             fmt, vid = AUDIO_FORMAT, "no"
         else:
-            fmt, vid = video_format(self._height), "auto"
+            fmt, vid = video_format(self._height, prefer_hls=self._jsless), "auto"
         self._mpv.ytdl_format = fmt
         try:
             self._mpv["options/vid"] = vid          # opsi mentah: valid walau belum ada file
@@ -264,6 +289,7 @@ class Player:
             self._loading = False
             self.seek_abs(target)
         self._loading = False
+        log.info("Termuat dalam %.1f dtk.", time.monotonic() - self._load_began)
         self._log_tracks()
 
     def _handle_audio_out(self, _event) -> None:
@@ -275,6 +301,8 @@ class Player:
             out = self._mpv.audio_out_params or {}
             log.info("Keluaran audio: ao=%s codec=%s %s Hz, %s kanal.", self._mpv.current_ao,
                      self._mpv.audio_codec_name, out.get("samplerate"), out.get("channel-count"))
+            if self._check_mute:                    # hanya pemutaran pertama tiap pemuatan
+                log.info("Mulai berbunyi %.1f dtk sejak diminta.", time.monotonic() - self._load_began)
             self._unmute_stream()
         except Exception as exc:                    # noqa: BLE001
             log.warning("Status keluaran audio tidak terbaca (%s). Pemutaran tetap lanjut.", exc)
@@ -331,9 +359,14 @@ class Player:
     def _handle_mpv_log(self, level: str, component: str, message: str) -> None:
         """Ini berfungsi untuk meneruskan error libmpv/yt-dlp ke log aplikasi (tanpa URL stream)."""
         clean = re.sub(r"(https?://[^\s?]+)\?\S+", r"\1?...", message.strip())
-        if component.startswith("ao"):
-            hint = "Cek perangkat audio (pavucontrol) dan PulseAudio/PipeWire."
-        else:
-            hint = "Cek koneksi; jika soal yt-dlp: .venv/bin/pip install -U 'yt-dlp[default]' deno"
+        hint = ""                                   # saran hanya bila memang relevan
+        if level != "warn" and component.startswith("ao"):
+            hint = " Cek perangkat audio (pavucontrol) dan PulseAudio/PipeWire."
+        elif level != "warn" and component.startswith(("ytdl", "stream", "demux", "ffmpeg")):
+            hint = " Cek koneksi; jika soal yt-dlp: .venv/bin/pip install -U 'yt-dlp[default]' deno"
+        if level not in ("warn", "error", "fatal"):
+            log.debug("mpv/%s: %s", component, clean)
+            return
         emit = log.warning if level == "warn" else log.error
-        emit("mpv/%s (%s): %s. %s", component, level, clean, hint)
+        if clean:
+            emit("mpv/%s (%s): %s%s", component, level, clean, hint)
