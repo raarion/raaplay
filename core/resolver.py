@@ -108,6 +108,32 @@ class Resolver:
         log.error("Semua sumber pencarian gagal. Cek koneksi internet atau perbarui yt-dlp.")
         raise SearchError("; ".join(errors[:3]))
 
+    def radio(self, track: Track, exclude=(), limit: int = 5) -> list[Track]:
+        """Ini berfungsi untuk lagu lanjutan dari radio YouTube Music (tanpa login).
+
+        Keterkaitan: autoplay di RaaPlayWindow. Lagu di `exclude` (baru diputar) dilewati.
+        """
+        try:
+            rows = self._get_ytm().get_watch_playlist(videoId=track.video_id, radio=True, limit=25)["tracks"]
+        except Exception as exc:                    # noqa: BLE001
+            log.warning("Radio untuk %s gagal (%s). Cek koneksi atau perbarui ytmusicapi.", track.video_id, exc)
+            return []
+        skip, out = set(exclude) | {track.video_id}, []
+        for r in rows:
+            vid = r.get("videoId")
+            if not vid or vid in skip:
+                continue
+            skip.add(vid)
+            artists = ", ".join(a["name"] for a in (r.get("artists") or []) if a.get("name"))
+            thumbs = r.get("thumbnail") or []
+            out.append(Track(video_id=vid, title=r.get("title") or "Tanpa judul",
+                             creator=artists or "Artis tidak diketahui",
+                             duration=_seconds(r.get("length")), kind="music",
+                             thumb=thumbs[-1]["url"] if thumbs else ""))
+        if not out:
+            log.warning("Radio tidak memberi lagu baru untuk %s.", track.video_id)
+        return out[:limit]
+
     def fetch_cover_bytes(self, track: Track) -> bytes | None:
         """Ini berfungsi untuk mengunduh cover (< 2 MB). Dipanggil dari thread RaaPlayWindow._fetch_cover."""
         for url in _cover_candidates(track):

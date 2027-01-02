@@ -22,7 +22,8 @@ class QueuePanel(Gtk.Box):
     """
 
     def __init__(self, library, on_play, on_move, on_remove, on_clear, on_close, on_play_track,
-                 on_play_all, on_save_queue, on_bookmark_current):
+                 on_play_all, on_save_queue, on_bookmark_current,
+                 autoplay: bool, on_autoplay):
         """Ini berfungsi untuk menyusun judul, tombol Kosongkan/Tutup, status, dan daftar."""
         super().__init__(orientation=Gtk.Orientation.VERTICAL, spacing=8)
         self.on_play, self.on_move, self.on_remove = on_play, on_move, on_remove
@@ -77,6 +78,13 @@ class QueuePanel(Gtk.Box):
         queue_page.pack_start(actions, False, False, 0)
         queue_page.pack_start(self.status, False, False, 0)
         queue_page.pack_start(scroller, True, True, 0)
+        auto = Gtk.CheckButton(label="Autoplay radio (khusus lagu)")
+        auto.set_focus_on_click(False)
+        auto.set_tooltip_text("Saat antrean habis, lanjut dengan lagu serupa. Memakai kuota.")
+        auto.get_style_context().add_class("raa-status")
+        auto.set_active(autoplay)
+        auto.connect("toggled", lambda b: on_autoplay(b.get_active()))
+        queue_page.pack_end(auto, False, False, 0)
         self.playlists = PlaylistView(library, on_play_track, on_play_all)
         self.stack = Gtk.Stack()
         self.stack.add_named(queue_page, "queue")

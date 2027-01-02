@@ -45,6 +45,10 @@ Tombol media, plugin audio panel Xfce (aktifkan kontrol pemutar media), dan `pla
 
 Pemutaran YouTube butuh Deno; sudah masuk `requirements.txt` (sekitar 95 MB).
 
+## Autoplay
+
+Saklar di panel antrean (default mati). Saat antrean habis, lagu serupa dari radio YouTube Music diputar. Hanya untuk hasil kategori Musik.
+
 ## Playlist
 
 Disimpan di `~/.local/share/raaplay/library.db` (SQLite).

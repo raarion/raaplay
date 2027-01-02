@@ -28,6 +28,7 @@ DEFAULTS = {
     "hwdec": "auto-safe",
     "volume": 80,
     "search_limit": 15,
+    "autoplay": False,            # putar radio YouTube Music saat antrean habis (khusus lagu)
     "fallback_instances": {
         "piped": ["https://pipedapi.kavin.rocks"],
         "invidious": ["https://yewtu.be", "https://inv.nadeko.net"],

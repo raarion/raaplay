@@ -59,6 +59,7 @@ class RaaPlayWindow(Gtk.Window):
         self.current = None
         self.store = SessionStore()
         self.library = Library()
+        self._play_gen = 0               # naik tiap play_track/stop: hasil radio basi diabaikan
         self.mpris = None
         self.stopped = False             # True setelah Stop MPRIS, sampai diputar/seek lagi
         self.volume = int(cfg["volume"])
@@ -165,7 +166,8 @@ class RaaPlayWindow(Gtk.Window):
                                       on_remove=self.queue_remove, on_clear=self.queue_clear,
                                       on_close=self.close_queue, on_play_track=self.play_track,
                                       on_play_all=self.play_all, on_save_queue=self.save_queue_as_playlist,
-                                      on_bookmark_current=self.bookmark_current)
+                                      on_bookmark_current=self.bookmark_current,
+                                      autoplay=self.cfg["autoplay"], on_autoplay=self.set_autoplay)
         overlay.add_overlay(self.queue_panel)
 
         # ---- kontrol mengambang untuk video
@@ -856,6 +858,7 @@ class RaaPlayWindow(Gtk.Window):
             self.history.append(self.current)
             del self.history[:-50]
         self.current = track
+        self._play_gen += 1
         self._resume_pos = start
         self.stopped = False
         self.player.play(track, self.mode, start=start, height=self._quality_for_state())
@@ -933,6 +936,7 @@ class RaaPlayWindow(Gtk.Window):
         if self.player is None or self.current is None:
             return
         self.player.stop()
+        self._play_gen += 1
         self.stopped, self._resume_pos = True, 0.0
         self.save_session()
         self._tick()
@@ -991,7 +995,42 @@ class RaaPlayWindow(Gtk.Window):
             self.creator_lbl.set_text("Gagal memutar. Perbarui yt-dlp, lalu coba lagi.")
         if self.queue:
             self.next_track()
+        elif not failed:                            # lagu gagal tidak memicu radio (hindari putaran error)
+            self._start_autoplay()
         self.save_session()
+        return False
+
+    # ---------------------------------------------------------------- autoplay
+    def set_autoplay(self, enabled: bool) -> None:
+        """Ini berfungsi untuk menyimpan saklar autoplay dari panel antrean."""
+        self.cfg["autoplay"] = bool(enabled)
+        self.cfg.save()
+        log.info("Autoplay %s.", "aktif" if enabled else "mati")
+
+    def _start_autoplay(self) -> None:
+        """Ini berfungsi untuk mengambil radio di thread latar setelah lagu habis dan antrean kosong."""
+        seed = self.current
+        if not self.cfg["autoplay"] or seed is None or seed.kind != "music":
+            return
+        generation = self._play_gen
+        recent = [t.video_id for t in self.history]
+        log.info("Antrean habis, mencari radio dari %s.", seed.video_id)
+
+        def work():
+            """Ini berfungsi untuk memanggil Resolver.radio tanpa membekukan UI."""
+            GLib.idle_add(self._autoplay_ready, generation, self.resolver.radio(seed, recent))
+
+        threading.Thread(target=work, daemon=True).start()
+
+    def _autoplay_ready(self, generation: int, tracks: list) -> bool:
+        """Ini berfungsi untuk memutar hasil radio bila pengguna belum melakukan hal lain."""
+        stale = (generation != self._play_gen or self.queue or not self.cfg["autoplay"]
+                 or self.player is None)
+        if stale:
+            log.info("Hasil radio diabaikan karena keadaan sudah berubah.")
+        elif tracks:
+            self.queue.extend(tracks)
+            self.next_track()
         return False
 
     def _update_nav(self) -> None:
