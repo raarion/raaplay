@@ -10,7 +10,7 @@ gi.require_version("Gtk", "3.0")
 gi.require_version("Gdk", "3.0")
 from gi.repository import Gdk, GLib, Gtk  # noqa: E402
 
-from ui.widgets import ICON_CLOSE, IconButton  # noqa: E402
+from ui.widgets import ICON_ADD, ICON_CLOSE, ICON_NEXT, IconButton  # noqa: E402
 
 DEBOUNCE_MS = 400
 MIN_CHARS = 2
@@ -22,11 +22,12 @@ log = logging.getLogger("raaplay.search")
 class SearchModal(Gtk.Box):
     """Ini berfungsi untuk modal pencarian. Klik kiri/Enter = putar; klik kanan atau Shift+klik = antrean."""
 
-    def __init__(self, resolver, on_play, on_queue, on_close):
+    def __init__(self, resolver, on_play, on_queue, on_close, on_play_next):
         """Ini berfungsi untuk membangun UI pencarian. Callback on_play/on_queue/on_close milik RaaPlayWindow."""
         super().__init__(orientation=Gtk.Orientation.VERTICAL, spacing=8)
         self.resolver = resolver
         self.on_play, self.on_queue, self.on_close = on_play, on_queue, on_close
+        self.on_play_next = on_play_next
         self._gen = 0
         self._debounce = 0
         self._silent = False
@@ -88,7 +89,7 @@ class SearchModal(Gtk.Box):
         self.show_all()                 # anak-anak tampil; modal sendiri disembunyikan
         self.set_no_show_all(True)
         self.hide()
-        self._set_status("Ketik minimal dua huruf. Klik kanan pada hasil untuk menaruhnya di antrean.")
+        self._set_status("Ketik minimal dua huruf. Tombol di tiap hasil: putar berikutnya atau masuk antrean.")
 
     # ------------------------------------------------------------- publik
     def is_open(self) -> bool:
@@ -117,11 +118,11 @@ class SearchModal(Gtk.Box):
         self._cancel_debounce()
         self.hide()
 
-    def flash_queued(self, row) -> None:
+    def flash_queued(self, row, note: str = "Masuk antrean") -> None:
         """Ini berfungsi untuk menandai sebentar baris yang masuk antrean."""
         lbl = row.sub
         old = row.track.creator
-        lbl.set_text("Masuk antrean")
+        lbl.set_text(note)
         lbl.get_style_context().add_class("queued")
 
         def restore():
@@ -253,6 +254,11 @@ class SearchModal(Gtk.Box):
         sub.get_style_context().add_class("raa-chip-sub")
         box.pack_start(title, True, True, 0)
         box.pack_start(sub, False, False, 0)
+        for icon, tip, action, note in ((ICON_NEXT, "Putar berikutnya", self.on_play_next, "Diputar berikutnya"),
+                                        (ICON_ADD, "Tambah ke antrean", self.on_queue, "Masuk antrean")):
+            button = IconButton(icon, tip)
+            button.connect("clicked", lambda _b, a=action, n=note: (a(row.track), self.flash_queued(row, n)))
+            box.pack_start(button, False, False, 0)
         row.add(box)
         row.sub = sub
         return row

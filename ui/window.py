@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import logging
 import threading
+from dataclasses import replace
 
 import gi
 
@@ -22,10 +23,11 @@ from core.config import CACHE_DIR  # noqa: E402
 from core.mpris import Mpris  # noqa: E402
 from core.player import Player  # noqa: E402
 from core.session import Session, SessionStore  # noqa: E402
+from ui.queue_panel import QueuePanel  # noqa: E402
 from ui.search_modal import SearchModal  # noqa: E402
 from ui.widgets import (  # noqa: E402
     AUDIO, ICON_CLOSE, ICON_COLLAPSE, ICON_EXPAND, ICON_MIN, ICON_PAUSE, ICON_PIN,
-    ICON_PLAY, ICON_SEARCH, VIDEO, ControlsBar, CoverArt, FloatingControls, IconButton,
+    ICON_PLAY, ICON_QUEUE, ICON_SEARCH, VIDEO, ControlsBar, CoverArt, FloatingControls, IconButton,
     Marquee, square_pixbuf,
 )
 
@@ -79,6 +81,7 @@ class RaaPlayWindow(Gtk.Window):
         self._setup_tray()
         self.show_all()
         self.modal.hide()
+        self.queue_panel.hide()
         self._restore_session()
         GLib.idle_add(self._init_player)
         GLib.timeout_add(250, self._tick)
@@ -148,10 +151,17 @@ class RaaPlayWindow(Gtk.Window):
 
         # ---- modal pencarian (menimpa semuanya)
         self.modal = SearchModal(
-            self.resolver, on_play=self._modal_play, on_queue=self._modal_queue, on_close=self.close_search
+            self.resolver, on_play=self._modal_play, on_queue=self._modal_queue, on_close=self.close_search,
+            on_play_next=self.queue_next,
         )
         overlay.add_overlay(self.modal)
         overlay.set_overlay_pass_through(self.modal, False)
+
+        # ---- panel antrean (overlay yang sama gayanya)
+        self.queue_panel = QueuePanel(on_play=self.queue_play, on_move=self.queue_move,
+                                      on_remove=self.queue_remove, on_clear=self.queue_clear,
+                                      on_close=self.close_queue)
+        overlay.add_overlay(self.queue_panel)
 
         # ---- kontrol mengambang untuk video
         self.float = FloatingControls(self.composited)
@@ -173,6 +183,8 @@ class RaaPlayWindow(Gtk.Window):
         box.pack_start(name, True, True, 0)
 
         self.search_btn = IconButton(ICON_SEARCH, "Cari (Ctrl+K)")
+        self.queue_btn = IconButton(ICON_QUEUE, "Antrean (A)")
+        self.queue_btn.connect("clicked", lambda *_: self.toggle_queue())
         self.pin_btn = IconButton(ICON_PIN, "Selalu di atas")
         self.collapse_btn = IconButton(ICON_COLLAPSE, "Ciutkan ke pill (P)")
         self.close_btn = IconButton(ICON_CLOSE, "Keluar (Ctrl+Q)")
@@ -182,7 +194,7 @@ class RaaPlayWindow(Gtk.Window):
         self.pin_btn.connect("clicked", self._toggle_pin)
         self.collapse_btn.connect("clicked", lambda *_: self.set_state(PILL))
         self.close_btn.connect("clicked", lambda *_: self.quit_app())
-        for b in (self.search_btn, self.pin_btn, self.collapse_btn, self.close_btn):
+        for b in (self.search_btn, self.queue_btn, self.pin_btn, self.collapse_btn, self.close_btn):
             box.pack_start(b, False, False, 0)
         eb.add(box)
         return eb
@@ -422,7 +434,7 @@ class RaaPlayWindow(Gtk.Window):
 
     def _sync_media_page(self) -> None:
         """Ini berfungsi untuk memilih halaman audio/video/kosong sesuai mode dan modal."""
-        if self.modal.is_open():
+        if self._overlay_open():
             page = "blank"                                   # jendela X mpv menutupi widget GTK, jadi disembunyikan
         else:
             page = "video" if self.mode == VIDEO else "audio"
@@ -481,7 +493,7 @@ class RaaPlayWindow(Gtk.Window):
     def _popup_allowed(self) -> bool:
         """Ini berfungsi untuk tahu apakah popup kontrol boleh tampil."""
         return (self.mode == VIDEO and self.state in (EXPANDED, FULL) and self.get_visible()
-                and not self._iconified and not self.modal.is_open() and self.get_window() is not None)
+                and not self._iconified and not self._overlay_open() and self.get_window() is not None)
 
     def _queue_popup_sync(self) -> None:
         """Ini berfungsi untuk menjadwalkan satu _popup_sync saat GTK idle."""
@@ -637,6 +649,9 @@ class RaaPlayWindow(Gtk.Window):
             if self.modal.is_open():
                 self.close_search()
                 return True
+            if self.queue_panel.is_open():
+                self.close_queue()
+                return True
             if self.state == FULL:
                 self.set_state(EXPANDED)
                 return True
@@ -645,30 +660,116 @@ class RaaPlayWindow(Gtk.Window):
             return False
         if name == "space":
             self.toggle_play()
+        elif low == "a":
+            self.toggle_queue()
         elif low == "m":
             self._switch_mode(AUDIO if self.mode == VIDEO else VIDEO)
         elif low == "p":
             self.toggle_pill()
         elif low == "f":
             self.toggle_fullscreen()
-        elif name in ("Up", "Down") and not self.modal.is_open():
+        elif name in ("Up", "Down") and not self._overlay_open():
             self.set_volume_level(self.volume + (VOLUME_STEP if name == "Up" else -VOLUME_STEP))
         else:
             return False
         return True
 
     # ============================================================== pencarian
+    # ---------------------------------------------------------------- antrean
+    def _overlay_open(self) -> bool:
+        """Ini berfungsi untuk tahu apakah pencarian atau panel antrean sedang menutupi pemutar."""
+        return self.modal.is_open() or self.queue_panel.is_open()
+
+    def toggle_queue(self) -> None:
+        """Ini berfungsi untuk buka/tutup panel antrean (tombol header atau tombol A)."""
+        if self.queue_panel.is_open():
+            self.close_queue()
+            return
+        if self.modal.is_open():
+            self.close_search()
+        if self.state == PILL:
+            self.set_state(EXPANDED)
+        self._position_overlay(self.queue_panel)
+        self.queue_panel.open(self.queue)
+        self.float.hide()
+        self._sync_media_page()
+
+    def close_queue(self) -> None:
+        """Ini berfungsi untuk menutup panel antrean dan menampilkan lagi video/kontrol."""
+        self.queue_panel.close()
+        self._sync_media_page()
+        self._queue_popup_sync()
+
+    def _queue_changed(self) -> None:
+        """Ini berfungsi untuk satu pintu setelah self.queue berubah: tombol Next, panel, sesi."""
+        self._update_nav()
+        if self.queue_panel.is_open():
+            self.queue_panel.refresh(self.queue)
+        self.save_session()
+
+    def _queue_index(self, track):
+        """Ini berfungsi untuk mencari posisi objek yang sama (bukan sekadar lagu yang sama)."""
+        for index, item in enumerate(self.queue):
+            if item is track:
+                return index
+        log.warning("%s sudah tidak ada di antrean. Buka ulang panel antrean.", track.video_id)
+        return None
+
+    def queue_next(self, track) -> None:
+        """Ini berfungsi untuk Play Next: taruh di urutan pertama antrean."""
+        self.queue.insert(0, replace(track))          # salinan: tiap baris antrean unik
+        log.info("Play Next: %s.", track.video_id)
+        self._queue_changed()
+
+    def queue_add(self, track) -> None:
+        """Ini berfungsi untuk Add to Queue: taruh di ujung antrean."""
+        self.queue.append(replace(track))
+        log.info("Masuk antrean: %s (total %d).", track.video_id, len(self.queue))
+        self._queue_changed()
+
+    def queue_remove(self, track) -> None:
+        """Ini berfungsi untuk menghapus satu baris antrean."""
+        index = self._queue_index(track)
+        if index is not None:
+            del self.queue[index]
+            self._queue_changed()
+
+    def queue_move(self, track, step: int) -> None:
+        """Ini berfungsi untuk menggeser baris naik (-1) atau turun (+1)."""
+        index = self._queue_index(track)
+        if index is not None and 0 <= index + step < len(self.queue):
+            self.queue.insert(index + step, self.queue.pop(index))
+            self._queue_changed()
+
+    def queue_clear(self) -> None:
+        """Ini berfungsi untuk mengosongkan antrean; lagu yang sedang diputar tetap jalan."""
+        self.queue.clear()
+        self._queue_changed()
+
+    def queue_play(self, track) -> None:
+        """Ini berfungsi untuk memutar baris yang diklik sekarang juga."""
+        if self.player is None:
+            log.warning("Pemutar belum siap. Coba klik lagi sebentar.")
+            return
+        index = self._queue_index(track)
+        if index is not None:
+            del self.queue[index]
+            self.play_track(track)
+            self._queue_changed()
+
     def open_search(self) -> None:
         """Ini berfungsi untuk membuka/menutup modal pencarian, termasuk dari pill."""
         if self.modal.is_open():
             self.close_search()
             return
+        if self.queue_panel.is_open():
+            self.close_queue()
         if not self.get_visible():
             self.toggle_visibility()
         if self.state == PILL:
             self._search_from_pill = True                    # naik ke tinggi expanded sementara
             self.set_state(EXPANDED)
-        self._position_modal()
+        self._position_overlay(self.modal)
         self.modal.open(self.mode)
         self.float.hide()
         self._sync_media_page()
@@ -682,10 +783,9 @@ class RaaPlayWindow(Gtk.Window):
             self.set_state(PILL)
         self._queue_popup_sync()
 
-    def _position_modal(self) -> None:
-        """Ini berfungsi untuk ukuran modal sesuai state jendela."""
+    def _position_overlay(self, m) -> None:
+        """Ini berfungsi untuk ukuran overlay (pencarian atau antrean) sesuai state jendela."""
         w, h = self.get_size()
-        m = self.modal
         if self.state == FULL:
             m.set_halign(Gtk.Align.CENTER)
             m.set_size_request(min(560, int(w * 0.9)), min(int(h * 0.7), 520))
@@ -705,10 +805,8 @@ class RaaPlayWindow(Gtk.Window):
         self.close_search()
 
     def _modal_queue(self, track) -> None:
-        """Ini berfungsi untuk menambah ke antrean dan menyimpan sesi."""
-        self.queue.append(track)
-        self._update_nav()
-        self.save_session()
+        """Ini berfungsi untuk Add to Queue dari hasil pencarian (tombol, klik kanan, Shift+klik)."""
+        self.queue_add(track)
 
     # =========================================================== pemutaran
     def play_track(self, track, from_history: bool = False, start: float = 0.0) -> None:
@@ -755,7 +853,7 @@ class RaaPlayWindow(Gtk.Window):
         """Ini berfungsi untuk memutar item antrean terdepan."""
         if self.queue and self.player:
             self.play_track(self.queue.pop(0))
-            self.save_session()
+            self._queue_changed()
 
     def prev_track(self) -> None:
         """Ini berfungsi untuk ulang dari awal (> 5 dtk) atau mundur ke riwayat."""
@@ -767,6 +865,7 @@ class RaaPlayWindow(Gtk.Window):
         prev = self.history.pop()
         self.queue.insert(0, self.current)                   # "Berikutnya" kembali ke lagu tadi
         self.play_track(prev, from_history=True)
+        self._queue_changed()
 
     def seek_to(self, seconds: float) -> None:
         """Ini berfungsi untuk seek dari seekbar, termasuk saat lagu belum dimuat."""

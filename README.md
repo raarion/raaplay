@@ -28,7 +28,7 @@ python-mpv, yt-dlp, ytmusicapi, requests.
 
 ## Pintasan
 
-Spasi putar/jeda, panah atas/bawah volume, Ctrl+K cari, M Audio/Video, P Expanded/Pill, F layar penuh (mode Video), Esc tutup modal / keluar fullscreen, Ctrl+Q keluar.
+Spasi putar/jeda, panah atas/bawah volume, A panel antrean, Ctrl+K cari, M Audio/Video, P Expanded/Pill, F layar penuh (mode Video), Esc tutup modal / keluar fullscreen, Ctrl+Q keluar.
 Pada hasil: klik kiri putar, klik kanan atau Shift+Klik masuk antrean.
 
 ## Konfigurasi `~/.config/raaplay/config.json`
