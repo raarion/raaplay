@@ -1,6 +1,7 @@
 """Komponen UI kecil yang dipakai bersama: tema, tombol ikon, cover art, teks berjalan, bilah kontrol."""
 from __future__ import annotations
 
+import logging
 import math
 from pathlib import Path
 
@@ -20,13 +21,18 @@ CSS_PATH = Path(__file__).with_name("style.css")
 
 
 # --------------------------------------------------------------------- tema
+log = logging.getLogger("raaplay.widgets")
+
+
 def set_accent(hex_color: str) -> None:
+    """Ini berfungsi untuk menyimpan warna aksen bagi gambar cairo (_ACCENT)."""
     global _ACCENT
     h = hex_color.lstrip("#")
     _ACCENT = tuple(int(h[i:i + 2], 16) / 255 for i in (0, 2, 4))
 
 
 def apply_theme(accent: str) -> None:
+    """Ini berfungsi untuk memuat CSS dan warna aksen ke seluruh layar. Dipanggil main.do_startup."""
     set_accent(accent)
     colors = (
         "@define-color raa_bg #111214;\n"
@@ -42,7 +48,7 @@ def apply_theme(accent: str) -> None:
     try:
         provider.load_from_data((colors + CSS_PATH.read_text(encoding="utf-8")).encode())
     except GLib.Error as exc:
-        print("RaaPlay: CSS gagal dimuat:", exc)
+        log.error("CSS %s gagal dimuat (%s). Perbaiki sintaks atau pulihkan berkasnya.", CSS_PATH, exc)
         return
     Gtk.StyleContext.add_provider_for_screen(
         Gdk.Screen.get_default(), provider, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION
@@ -51,6 +57,7 @@ def apply_theme(accent: str) -> None:
 
 # ------------------------------------------------------------------ utilitas
 def fmt_time(sec) -> str:
+    """Ini berfungsi untuk format detik menjadi m:ss atau h:mm:ss."""
     if sec is None or sec < 0:
         return "0:00"
     sec = int(sec)
@@ -60,13 +67,14 @@ def fmt_time(sec) -> str:
 
 
 def square_pixbuf(data: bytes, side: int = 240):
-    """Bytes gambar -> pixbuf persegi side x side (dipotong di tengah). None jika rusak."""
+    """Ini berfungsi untuk mengubah bytes gambar menjadi pixbuf persegi (dipotong tengah); None jika rusak."""
     loader = GdkPixbuf.PixbufLoader()
     try:
         loader.write(data)
         loader.close()
         pb = loader.get_pixbuf()
-    except GLib.Error:
+    except GLib.Error as exc:
+        log.warning("Gambar cover tidak bisa dibaca (%s). Dipakai placeholder.", exc)
         return None
     if pb is None:
         return None
@@ -77,6 +85,7 @@ def square_pixbuf(data: bytes, side: int = 240):
 
 
 def rounded_rect(cr, x, y, w, h, r) -> None:
+    """Ini berfungsi untuk menggambar path persegi membulat (cover dan placeholder)."""
     r = min(r, w / 2, h / 2)
     cr.new_sub_path()
     cr.arc(x + w - r, y + r, r, -math.pi / 2, 0)
@@ -88,9 +97,10 @@ def rounded_rect(cr, x, y, w, h, r) -> None:
 
 # --------------------------------------------------------------- tombol ikon
 class IconButton(Gtk.Button):
-    """Tombol datar berisi ikon simbolik tema. `names` = daftar nama ikon, dipakai yang pertama tersedia."""
+    """Ini berfungsi untuk tombol datar berikon tema; `names` dipakai yang pertama tersedia."""
 
     def __init__(self, names, tooltip="", css="raa-btn", size=16):
+        """Ini berfungsi untuk tombol ikon datar dengan tooltip dan kelas CSS."""
         super().__init__()
         self.set_relief(Gtk.ReliefStyle.NONE)
         self.set_focus_on_click(False)
@@ -104,6 +114,7 @@ class IconButton(Gtk.Button):
         self.set_icon(names)
 
     def set_icon(self, names) -> None:
+        """Ini berfungsi untuk memakai ikon pertama yang ada di tema."""
         theme = Gtk.IconTheme.get_default()
         for name in names:
             if theme.has_icon(name):
@@ -131,9 +142,10 @@ ICON_UNFULL = ["view-restore-symbolic", "view-fullscreen-symbolic"]
 
 # ------------------------------------------------------------------ cover art
 class CoverArt(Gtk.DrawingArea):
-    """Cover persegi bersudut bulat, atau lingkaran dengan cincin progres (untuk mode pill)."""
+    """Ini berfungsi untuk cover persegi membulat, atau lingkaran dengan cincin progres (mode pill)."""
 
     def __init__(self, shape="rounded", ring=False, min_size=64, max_side=240, radius=14):
+        """Ini berfungsi untuk widget cover (expanded dan pill), opsional dengan cincin progres."""
         super().__init__()
         self.shape, self.ring_enabled = shape, ring
         self.max_side, self.radius = max_side, radius
@@ -144,16 +156,19 @@ class CoverArt(Gtk.DrawingArea):
         self.connect("draw", self._draw)
 
     def set_pixbuf(self, pb) -> None:
+        """Ini berfungsi untuk mengganti gambar cover; None = placeholder."""
         self._pixbuf = pb
         self.queue_draw()
 
     def set_progress(self, frac) -> None:
+        """Ini berfungsi untuk memperbarui cincin progres, hanya bila berubah berarti."""
         frac = 0.0 if frac is None else max(0.0, min(1.0, frac))
         if abs(frac - self._progress) > 0.002:
             self._progress = frac
             self.queue_draw()
 
     def _draw(self, _w, cr) -> bool:
+        """Ini berfungsi untuk menggambar cover, placeholder, dan cincin dengan cairo."""
         a = self.get_allocation()
         W, H = a.width, a.height
         side = min(W, H) - 2 * self._ring_pad
@@ -203,10 +218,11 @@ class CoverArt(Gtk.DrawingArea):
 
 # --------------------------------------------------------------- teks berjalan
 class Marquee(Gtk.DrawingArea):
-    """Satu baris 'Judul – Kreator'. Bergulir hanya jika teks lebih lebar dari ruangnya."""
+    """Ini berfungsi untuk baris 'Judul – Kreator' yang bergulir hanya bila tak muat."""
     GAP = 48
 
     def __init__(self):
+        """Ini berfungsi untuk teks berjalan judul di mode pill."""
         super().__init__()
         self.set_size_request(40, 28)
         self.set_hexpand(True)
@@ -223,6 +239,7 @@ class Marquee(Gtk.DrawingArea):
         self.connect("unmap", lambda *_: self._stop())
 
     def set_text(self, title: str, creator: str = "") -> None:
+        """Ini berfungsi untuk mengisi judul dan kreator lalu mengulang gulir."""
         esc = GLib.markup_escape_text
         markup = f"<span weight='600'>{esc(title)}</span>"
         if creator:
@@ -235,6 +252,7 @@ class Marquee(Gtk.DrawingArea):
         self._check()
 
     def _check(self) -> None:
+        """Ini berfungsi untuk menyalakan timer gulir hanya bila teks meluap dan terlihat."""
         overflow = self._text_w > self.get_allocated_width() > 1
         if overflow and self.get_mapped() and not self._timer:
             self._timer = GLib.timeout_add(40, self._step)
@@ -244,11 +262,13 @@ class Marquee(Gtk.DrawingArea):
             self.queue_draw()
 
     def _stop(self) -> None:
+        """Ini berfungsi untuk mematikan timer gulir."""
         if self._timer:
             GLib.source_remove(self._timer)
             self._timer = 0
 
     def _step(self) -> bool:
+        """Ini berfungsi untuk menggeser teks satu langkah (timer 40 ms)."""
         if self._hold > 0:
             self._hold -= 1
             return True
@@ -259,6 +279,7 @@ class Marquee(Gtk.DrawingArea):
         return True
 
     def _draw(self, _w, cr) -> bool:
+        """Ini berfungsi untuk menggambar teks, plus salinan kedua agar gulir menyambung."""
         if self._layout is None:
             return False
         a = self.get_allocation()
@@ -275,13 +296,10 @@ class Marquee(Gtk.DrawingArea):
 
 # ----------------------------------------------------------------- bilah kontrol
 class ControlsBar(Gtk.Box):
-    """Seekbar + Prev/Play/Next + toggle Audio/Video + tombol fullscreen.
-
-    Bukan GObject signal; cukup atur atribut on_* dengan callable.
-    Widget ini dipindah antara jendela utama (mode audio) dan jendela mengambang (mode video).
-    """
+    """Ini berfungsi untuk seekbar, transport, Audio/Video, volume, dan fullscreen. Dipakai RaaPlayWindow."""
 
     def __init__(self):
+        """Ini berfungsi untuk membangun seekbar, Audio/Video, transport, volume, fullscreen. Callback on_* diisi RaaPlayWindow._wire."""
         super().__init__(orientation=Gtk.Orientation.VERTICAL, spacing=6)
         self.get_style_context().add_class("raa-controls")
         self.on_prev = self.on_toggle = self.on_next = self.on_fullscreen = None
@@ -360,6 +378,7 @@ class ControlsBar(Gtk.Box):
 
     # --- API
     def set_mode(self, mode: str, fullscreen: bool = False) -> None:
+        """Ini berfungsi untuk menyamakan tombol mode dan fullscreen tanpa memicu callback."""
         self._silent = True
         (self.btn_video if mode == VIDEO else self.btn_audio).set_active(True)
         self._silent = False
@@ -368,6 +387,7 @@ class ControlsBar(Gtk.Box):
         self.fs_btn.set_tooltip_text("Keluar layar penuh (F)" if fullscreen else "Layar penuh (F)")
 
     def update(self, pos, dur, paused: bool) -> None:
+        """Ini berfungsi untuk memperbarui ikon play, seekbar, dan waktu dari RaaPlayWindow._tick."""
         self.play_btn.set_icon(ICON_PLAY if paused else ICON_PAUSE)
         if self._dragging:
             return
@@ -396,6 +416,7 @@ class ControlsBar(Gtk.Box):
         self._silent = False
 
     def set_nav(self, can_prev: bool, can_next: bool) -> None:
+        """Ini berfungsi untuk mengaktifkan tombol Prev/Next."""
         self.prev_btn.set_sensitive(can_prev)
         self.next_btn.set_sensitive(can_next)
 
@@ -406,20 +427,24 @@ class ControlsBar(Gtk.Box):
             self.on_volume(scale.get_value())
 
     def _mode_toggled(self, btn, mode) -> None:
+        """Ini berfungsi untuk meneruskan pilihan Audio/Video ke on_mode."""
         if btn.get_active() and not self._silent and self.on_mode:
             self.on_mode(mode)
 
     def _seek_press(self, *_a) -> bool:
+        """Ini berfungsi untuk menahan update seekbar selama digeser."""
         self._dragging = True
         return False
 
     def _seek_release(self, *_a) -> bool:
+        """Ini berfungsi untuk mengirim posisi akhir geseran ke on_seek."""
         self._dragging = False
         if self.on_seek:
             self.on_seek(self.scale.get_value())
         return False
 
     def _seek_changed(self, scale) -> None:
+        """Ini berfungsi untuk seek lewat keyboard/scroll pada seekbar."""
         if self._updating or self._dragging:
             return
         self.pos_lbl.set_text(fmt_time(scale.get_value()))
@@ -429,13 +454,10 @@ class ControlsBar(Gtk.Box):
 
 # --------------------------------------------------------- kontrol mengambang
 class FloatingControls(Gtk.Window):
-    """Jendela POPUP kecil di atas video.
-
-    Widget GTK biasa tidak bisa digambar di atas jendela X milik mpv (wid), jadi kontrol
-    video harus berupa top-level terpisah yang ditumpuk di atas jendela utama.
-    """
+    """Ini berfungsi untuk jendela popup kecil berisi kontrol di atas video."""
 
     def __init__(self, composited: bool):
+        """Ini berfungsi untuk jendela popup kontrol di atas video (GTK tak bisa menimpa jendela mpv)."""
         super().__init__(type=Gtk.WindowType.POPUP)
         self.set_decorated(False)
         self.set_accept_focus(False)
@@ -454,6 +476,7 @@ class FloatingControls(Gtk.Window):
         self.holder.show()
 
     def place(self, rect, fullscreen: bool) -> None:
+        """Ini berfungsi untuk menempatkan popup di bawah area video."""
         x, y, w, h = rect
         margin = 8
         width = min(w - 2 * margin, 920) if fullscreen else w - 2 * margin

@@ -8,6 +8,7 @@ Semua fungsi di sini memblokir (jaringan). Panggil dari thread latar belakang.
 """
 from __future__ import annotations
 
+import logging
 import re
 import threading
 from dataclasses import dataclass
@@ -19,11 +20,15 @@ TIMEOUT = 7
 
 
 class SearchError(Exception):
-    """Dilempar saat semua sumber gagal (bukan saat hasil kosong)."""
+    """Ini berfungsi untuk menandai semua sumber pencarian gagal (bukan hasil kosong). Dilempar Resolver.search."""
+
+
+log = logging.getLogger("raaplay.resolver")
 
 
 @dataclass(frozen=True)
 class Track:
+    """Ini berfungsi untuk data satu lagu/video. Dipakai antrean, sesi, pencarian, dan MPRIS."""
     video_id: str
     title: str
     creator: str
@@ -33,11 +38,12 @@ class Track:
 
     @property
     def url(self) -> str:
+        """Ini berfungsi untuk URL tonton YouTube yang dimuat mpv."""
         return f"https://www.youtube.com/watch?v={self.video_id}"
 
 
 def _seconds(value) -> int:
-    """Terima 215, "215", atau "3:35" / "1:02:03"."""
+    """Ini berfungsi untuk mengubah 215, "215", atau "3:35" / "1:02:03" menjadi detik."""
     if isinstance(value, (int, float)):
         return int(value)
     if isinstance(value, str) and value:
@@ -47,11 +53,13 @@ def _seconds(value) -> int:
                 total = total * 60 + int(part)
             return total
         except ValueError:
+            log.debug("Durasi tidak dikenali: %r; dipakai 0.", value)
             return 0
     return 0
 
 
 def _cover_candidates(track: Track) -> list[str]:
+    """Ini berfungsi untuk menyusun URL cover dari yang diutamakan sampai cadangan i.ytimg."""
     urls = []
     if track.thumb:
         t = track.thumb
@@ -63,13 +71,16 @@ def _cover_candidates(track: Track) -> list[str]:
 
 
 class Resolver:
+    """Ini berfungsi untuk mencari lagu dan mengambil cover. Dipakai SearchModal dan RaaPlayWindow."""
     def __init__(self, cfg):
+        """Ini berfungsi untuk menyimpan config; klien YTMusic dibuat belakangan oleh _get_ytm."""
         self.cfg = cfg
         self._ytm = None
         self._lock = threading.Lock()
 
     # ------------------------------------------------------------ publik
     def search(self, query: str, scope: str = "all", limit: int | None = None) -> list[Track]:
+        """Ini berfungsi untuk mencari: sumber utama sesuai scope, lalu instance Piped/Invidious sebagai cadangan."""
         limit = limit or int(self.cfg["search_limit"])
         primary = self._ytmusic if scope == "music" else self._ytdlp
         errors: list[str] = []
@@ -78,6 +89,7 @@ class Resolver:
             return primary(query, limit)          # hasil kosong tetap dianggap sukses
         except Exception as exc:                  # noqa: BLE001 - sumber apa pun boleh gagal
             errors.append(f"{type(exc).__name__}: {exc}")
+            log.warning("Sumber utama pencarian gagal (%s). Mencoba cadangan.", exc)
 
         inst = self.cfg["fallback_instances"]
         for base in inst.get("piped", []):
@@ -85,26 +97,32 @@ class Resolver:
                 return self._piped(base, query, scope, limit)
             except Exception as exc:              # noqa: BLE001
                 errors.append(f"{base}: {exc}")
+                log.warning("Instance %s gagal (%s). Cek fallback_instances di config.", base, exc)
         for base in inst.get("invidious", []):
             try:
                 return self._invidious(base, query, scope, limit)
             except Exception as exc:              # noqa: BLE001
                 errors.append(f"{base}: {exc}")
+                log.warning("Instance %s gagal (%s). Cek fallback_instances di config.", base, exc)
 
+        log.error("Semua sumber pencarian gagal. Cek koneksi internet atau perbarui yt-dlp.")
         raise SearchError("; ".join(errors[:3]))
 
     def fetch_cover_bytes(self, track: Track) -> bytes | None:
+        """Ini berfungsi untuk mengunduh cover (< 2 MB). Dipanggil dari thread RaaPlayWindow._fetch_cover."""
         for url in _cover_candidates(track):
             try:
                 r = requests.get(url, timeout=TIMEOUT, headers=UA)
                 if r.ok and 0 < len(r.content) < 2_000_000:
                     return r.content
-            except requests.RequestException:
+            except requests.RequestException as exc:
+                log.debug("Cover gagal dari %s (%s); coba URL berikutnya.", url, exc)
                 continue
         return None
 
     # ----------------------------------------------------------- sumber
     def _get_ytm(self):
+        """Ini berfungsi untuk membuat klien YTMusic sekali saja, aman antar-thread."""
         with self._lock:
             if self._ytm is None:
                 from ytmusicapi import YTMusic   # impor malas: hemat RAM saat start
@@ -112,6 +130,7 @@ class Resolver:
             return self._ytm
 
     def _ytmusic(self, query: str, limit: int) -> list[Track]:
+        """Ini berfungsi untuk mencari lagu di YouTube Music."""
         rows = self._get_ytm().search(query, filter="songs", limit=limit)
         out = []
         for r in rows:
@@ -131,6 +150,7 @@ class Resolver:
         return out[:limit]
 
     def _ytdlp(self, query: str, limit: int) -> list[Track]:
+        """Ini berfungsi untuk mencari video lewat yt-dlp tanpa mengurai stream."""
         import yt_dlp                              # impor malas
         opts = {
             "quiet": True,
@@ -157,6 +177,7 @@ class Resolver:
         return out[:limit]
 
     def _piped(self, base: str, query: str, scope: str, limit: int) -> list[Track]:
+        """Ini berfungsi untuk mencari lewat instance Piped (cadangan)."""
         flt = "music_songs" if scope == "music" else "videos"
         r = requests.get(f"{base.rstrip('/')}/search", params={"q": query, "filter": flt},
                          timeout=TIMEOUT, headers=UA)
@@ -176,6 +197,7 @@ class Resolver:
         return out[:limit]
 
     def _invidious(self, base: str, query: str, scope: str, limit: int) -> list[Track]:
+        """Ini berfungsi untuk mencari lewat instance Invidious (cadangan)."""
         r = requests.get(f"{base.rstrip('/')}/api/v1/search",
                          params={"q": query, "type": "video"}, timeout=TIMEOUT, headers=UA)
         r.raise_for_status()

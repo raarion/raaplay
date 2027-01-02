@@ -52,6 +52,7 @@ class SessionStore:
     """
 
     def __init__(self, path=SESSION_FILE):
+        """Ini berfungsi untuk menetapkan lokasi berkas sesi. Dibuat RaaPlayWindow.__init__."""
         self.path = path
         self._last = None          # isi terakhir di disk: hindari menulis ulang hal yang sama
         self._writable = True      # False jika berkas ada tapi tak terbaca: jangan ditimpa

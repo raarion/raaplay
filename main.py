@@ -24,14 +24,16 @@ from ui.window import RaaPlayWindow     # noqa: E402
 
 
 class RaaPlayApp(Gtk.Application):
-    """Gtk.Application memberi satu instance saja: menjalankan lagi hanya memunculkan jendela lama."""
+    """Ini berfungsi untuk aplikasi GTK satu instance: menjalankan lagi hanya memunculkan jendela lama."""
 
     def __init__(self):
+        """Ini berfungsi untuk menyiapkan aplikasi GTK satu instance."""
         super().__init__(application_id="id.raaplay.App", flags=Gio.ApplicationFlags.FLAGS_NONE)
         self.cfg = None
         self.win = None
 
     def do_startup(self):
+        """Ini berfungsi untuk memuat config dan tema sekali saat aplikasi mulai."""
         Gtk.Application.do_startup(self)
         self.hold()                              # tetap hidup walau jendela disembunyikan ke tray
         self.cfg = Config.load()
@@ -39,6 +41,7 @@ class RaaPlayApp(Gtk.Application):
         apply_theme(self.cfg["accent"])
 
     def do_activate(self):
+        """Ini berfungsi untuk membuat jendela, atau memunculkannya bila aplikasi dijalankan lagi."""
         if self.win is None:
             self.win = RaaPlayWindow(self, self.cfg, Resolver(self.cfg))
             self.add_window(self.win)

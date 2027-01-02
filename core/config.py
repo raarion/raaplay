@@ -40,8 +40,10 @@ _HEX = re.compile(r"^#[0-9a-fA-F]{6}$")
 
 
 class Config(dict):
+    """Ini berfungsi untuk menyimpan pengaturan (dict + JSON). Dipakai main.py, RaaPlayWindow, Player, Resolver."""
     @classmethod
     def load(cls) -> "Config":
+        """Ini berfungsi untuk membaca config.json, memvalidasi nilai terhadap DEFAULTS, dan membuat berkas bila belum ada."""
         cfg = cls(copy.deepcopy(DEFAULTS))
         try:
             data = json.loads(CONFIG_FILE.read_text(encoding="utf-8"))
@@ -73,6 +75,7 @@ class Config(dict):
         return cfg
 
     def save(self) -> None:
+        """Ini berfungsi untuk menulis config secara atomik. Dipanggil saat ganti mode, pin, dan keluar."""
         try:
             CONFIG_DIR.mkdir(parents=True, exist_ok=True)
             tmp = CONFIG_FILE.with_suffix(".tmp")

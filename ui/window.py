@@ -42,7 +42,9 @@ EMPTY_HINT = "Tekan Ctrl+K untuk mencari"
 
 
 class RaaPlayWindow(Gtk.Window):
+    """Ini berfungsi untuk jendela utama: UI, antrean, mode, sesi. Penghubung Player, Resolver, Mpris."""
     def __init__(self, app, cfg, resolver):
+        """Ini berfungsi untuk menyiapkan state, membangun UI, memulihkan sesi, dan memasang timer."""
         super().__init__(type=Gtk.WindowType.TOPLEVEL)
         self.app, self.cfg, self.resolver = app, cfg, resolver
         self.player: Player | None = None
@@ -85,6 +87,7 @@ class RaaPlayWindow(Gtk.Window):
 
     # ================================================================ setup
     def _setup_window(self) -> None:
+        """Ini berfungsi untuk properti jendela: tanpa dekorasi, always-on-top, transparansi, ukuran."""
         self.set_title("RaaPlay")
         self.set_decorated(False)
         hint = Gdk.WindowTypeHint.UTILITY if self.cfg["type_hint"] == "utility" else Gdk.WindowTypeHint.NORMAL
@@ -105,6 +108,7 @@ class RaaPlayWindow(Gtk.Window):
         self.set_default_size(w, h)
 
     def _build_ui(self) -> None:
+        """Ini berfungsi untuk menyusun halaman full, pill, modal pencarian, dan kontrol mengambang."""
         overlay = Gtk.Overlay()
         self.add(overlay)
 
@@ -156,6 +160,7 @@ class RaaPlayWindow(Gtk.Window):
         self._set_idle_text()
 
     def _build_header(self) -> Gtk.EventBox:
+        """Ini berfungsi untuk header (cari, pin, ciutkan, keluar) yang bisa diseret."""
         eb = Gtk.EventBox()
         eb.connect("button-press-event", self._drag)
         box = Gtk.Box(spacing=2)
@@ -183,6 +188,7 @@ class RaaPlayWindow(Gtk.Window):
         return eb
 
     def _build_audio_page(self) -> Gtk.Box:
+        """Ini berfungsi untuk halaman audio: cover, title_lbl, creator_lbl."""
         page = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
         page.set_margin_start(16)
         page.set_margin_end(16)
@@ -203,6 +209,7 @@ class RaaPlayWindow(Gtk.Window):
         return page
 
     def _build_pill(self) -> Gtk.EventBox:
+        """Ini berfungsi untuk tampilan pill ringkas."""
         eb = Gtk.EventBox()
         eb.connect("button-press-event", self._drag)
         eb.set_size_request(-1, PILL_H)
@@ -232,6 +239,7 @@ class RaaPlayWindow(Gtk.Window):
         return eb
 
     def _wire(self) -> None:
+        """Ini berfungsi untuk menghubungkan sinyal jendela dan callback ControlsBar."""
         self.connect("key-press-event", self._on_key)
         self.connect("configure-event", self._on_configure)
         self.connect("window-state-event", self._on_window_state)
@@ -249,15 +257,18 @@ class RaaPlayWindow(Gtk.Window):
         c.on_fullscreen = self.toggle_fullscreen
 
     def _setup_tray(self) -> None:
+        """Ini berfungsi untuk ikon tray; tray=None bila tidak tersedia."""
         try:
             self.tray = Gtk.StatusIcon.new_from_icon_name("multimedia-player")
             self.tray.set_tooltip_text("RaaPlay")
             self.tray.connect("activate", lambda *_: self.toggle_visibility())
             self.tray.connect("popup-menu", self._tray_menu)
-        except Exception:                                   # noqa: BLE001
+        except Exception as exc:                            # noqa: BLE001
+            log.warning("Ikon tray tidak tersedia (%s). Minimize memakai taskbar.", exc)
             self.tray = None
 
     def _init_player(self) -> bool:
+        """Ini berfungsi untuk membuat Player (butuh XID video_area) lalu Mpris, setelah jendela tampil."""
         try:
             self.video_area.realize()
             gdkwin = self.video_area.get_window()
@@ -286,6 +297,7 @@ class RaaPlayWindow(Gtk.Window):
 
     # ============================================================ geometri
     def _monitor_rects(self):
+        """Ini berfungsi untuk geometri dan area kerja monitor tempat jendela berada."""
         display = Gdk.Display.get_default()
         mon = None
         gw = self.get_window()
@@ -296,6 +308,7 @@ class RaaPlayWindow(Gtk.Window):
         return mon.get_geometry(), mon.get_workarea()
 
     def _target_size(self, state):
+        """Ini berfungsi untuk ukuran jendela sesuai state (EXPANDED, PILL, FULL)."""
         geo, wa = self._monitor_rects()
         if state == FULL:
             return geo.width, geo.height
@@ -304,6 +317,7 @@ class RaaPlayWindow(Gtk.Window):
         return w, h
 
     def _apply_geometry(self) -> None:
+        """Ini berfungsi untuk mengatur ukuran dan posisi berdasarkan _anchor pengguna."""
         if self.state == FULL:
             return                                           # dipegang window manager
         w, h = self._target_size(self.state)
@@ -320,10 +334,12 @@ class RaaPlayWindow(Gtk.Window):
         GLib.timeout_add(350, self._end_applying)
 
     def _end_applying(self) -> bool:
+        """Ini berfungsi untuk membuka kembali pencatatan _anchor setelah resize otomatis."""
         self._applying = False
         return False
 
     def _on_configure(self, _w, _ev) -> bool:
+        """Ini berfungsi untuk mengingat posisi yang dipilih pengguna dan menggeser popup."""
         if not self._applying and self.state != FULL and self.get_window() and not self._iconified:
             x, y = self.get_position()
             w, h = self.get_size()
@@ -332,7 +348,7 @@ class RaaPlayWindow(Gtk.Window):
         return False
 
     def _apply_shape(self, _w, alloc) -> None:
-        """Tanpa compositor, sudut membulat dibuat dengan mask bentuk X11."""
+        """Ini berfungsi untuk membuat sudut membulat dengan mask X11 saat tak ada compositor."""
         gw = self.get_window()
         if self.composited or gw is None:
             return
@@ -353,6 +369,7 @@ class RaaPlayWindow(Gtk.Window):
 
     # ========================================================= state tampilan
     def set_state(self, new: str) -> None:
+        """Ini berfungsi untuk pindah EXPANDED/PILL/FULL, termasuk audio sementara di pill."""
         old = self.state
         if new == old:
             return
@@ -372,6 +389,7 @@ class RaaPlayWindow(Gtk.Window):
         self._apply_state()
 
     def _apply_state(self) -> None:
+        """Ini berfungsi untuk menerapkan state ke CSS, halaman, kontrol, ukuran, dan kualitas."""
         s = self.state
         ctx = self.get_style_context()
         for n in (EXPANDED, PILL, FULL):
@@ -392,15 +410,18 @@ class RaaPlayWindow(Gtk.Window):
         self._tick()
 
     def toggle_fullscreen(self) -> None:
+        """Ini berfungsi untuk masuk/keluar layar penuh (hanya mode video)."""
         if self.state == FULL:
             self.set_state(EXPANDED)
         elif self.state == EXPANDED and self.mode == VIDEO:
             self.set_state(FULL)
 
     def toggle_pill(self) -> None:
+        """Ini berfungsi untuk ciutkan atau perluas jendela."""
         self.set_state(EXPANDED if self.state == PILL else PILL)
 
     def _sync_media_page(self) -> None:
+        """Ini berfungsi untuk memilih halaman audio/video/kosong sesuai mode dan modal."""
         if self.modal.is_open():
             page = "blank"                                   # jendela X mpv menutupi widget GTK, jadi disembunyikan
         else:
@@ -408,6 +429,7 @@ class RaaPlayWindow(Gtk.Window):
         self.media_stack.set_visible_child_name(page)
 
     def _place_controls(self) -> None:
+        """Ini berfungsi untuk memindahkan ControlsBar antara jendela utama dan popup video."""
         floating = self.mode == VIDEO and self.state in (EXPANDED, FULL)
         target = self.float.holder if floating else self.controls_holder
         parent = self.controls.get_parent()
@@ -418,14 +440,17 @@ class RaaPlayWindow(Gtk.Window):
         self.controls.show()
 
     def _quality_for_state(self) -> int:
+        """Ini berfungsi untuk tinggi video sesuai state (biasa atau layar penuh)."""
         return int(self.cfg["fullscreen_quality"] if self.state == FULL else self.cfg["video_quality"])
 
     def _apply_quality(self) -> None:
+        """Ini berfungsi untuk meneruskan kualitas ke Player.set_quality."""
         if self.player:
             self.player.set_quality(self._quality_for_state())
 
     # ------------------------------------------------------------- mode
     def _switch_mode(self, mode: str, persist: bool = True, force: bool = False) -> None:
+        """Ini berfungsi untuk ganti Audio/Video; persist=True menyimpannya ke config."""
         if mode == self.mode and not force:
             return
         if mode == AUDIO and self.state == FULL:
@@ -445,6 +470,7 @@ class RaaPlayWindow(Gtk.Window):
 
     # =========================================================== popup video
     def _video_rect(self):
+        """Ini berfungsi untuk posisi layar video_area, dasar penempatan popup."""
         a = self.video_area.get_allocation()
         gw = self.video_area.get_window()
         if gw is None:
@@ -453,14 +479,17 @@ class RaaPlayWindow(Gtk.Window):
         return res[-2], res[-1], a.width, a.height
 
     def _popup_allowed(self) -> bool:
+        """Ini berfungsi untuk tahu apakah popup kontrol boleh tampil."""
         return (self.mode == VIDEO and self.state in (EXPANDED, FULL) and self.get_visible()
                 and not self._iconified and not self.modal.is_open() and self.get_window() is not None)
 
     def _queue_popup_sync(self) -> None:
+        """Ini berfungsi untuk menjadwalkan satu _popup_sync saat GTK idle."""
         if not self._popup_sync_id:
             self._popup_sync_id = GLib.idle_add(self._popup_sync)
 
     def _popup_sync(self) -> bool:
+        """Ini berfungsi untuk menampilkan/menyembunyikan popup sesuai _popup_on."""
         self._popup_sync_id = 0
         rect = self._video_rect() if self._popup_allowed() else None
         if rect is None or not self._popup_on or rect[2] < 50:
@@ -471,6 +500,7 @@ class RaaPlayWindow(Gtk.Window):
         return False
 
     def _poll_pointer(self) -> bool:
+        """Ini berfungsi untuk auto-hide popup dan kursor berdasarkan gerak mouse (timer 150 ms)."""
         if not (self.mode == VIDEO and self.state in (EXPANDED, FULL)) or not self._popup_allowed():
             if self._cursor_hidden:
                 self._set_cursor_hidden(False)
@@ -499,6 +529,7 @@ class RaaPlayWindow(Gtk.Window):
         return True
 
     def _set_cursor_hidden(self, hide: bool) -> None:
+        """Ini berfungsi untuk menyembunyikan kursor di layar penuh."""
         if hide == self._cursor_hidden:
             return
         self._cursor_hidden = hide
@@ -508,6 +539,7 @@ class RaaPlayWindow(Gtk.Window):
                 w.set_cursor(cur)
 
     def _on_video_click(self, _w, ev) -> bool:
+        """Ini berfungsi untuk klik video = putar/jeda, klik ganda = layar penuh."""
         if ev.type == Gdk.EventType._2BUTTON_PRESS and ev.button == 1:
             self.toggle_fullscreen()
         elif ev.type == Gdk.EventType.BUTTON_PRESS and ev.button == 1:
@@ -516,12 +548,14 @@ class RaaPlayWindow(Gtk.Window):
 
     # ============================================================== jendela
     def _drag(self, _w, ev) -> bool:
+        """Ini berfungsi untuk menggeser jendela dari header atau pill."""
         if ev.button == 1 and ev.type == Gdk.EventType.BUTTON_PRESS and self.state != FULL:
             self.begin_move_drag(1, int(ev.x_root), int(ev.y_root), ev.time)
             return True
         return False
 
     def _toggle_pin(self, *_a) -> None:
+        """Ini berfungsi untuk menyalakan/mematikan always-on-top dan menyimpannya."""
         on = not self.cfg["always_on_top"]
         self.cfg["always_on_top"] = on
         self.cfg.save()
@@ -530,6 +564,7 @@ class RaaPlayWindow(Gtk.Window):
         (sc.add_class if on else sc.remove_class)("on")
 
     def _on_window_state(self, _w, ev) -> bool:
+        """Ini berfungsi untuk merespons minimize dan fullscreen dari window manager."""
         st, changed = ev.new_window_state, ev.changed_mask
         self._iconified = bool(st & Gdk.WindowState.ICONIFIED)
         if changed & Gdk.WindowState.FULLSCREEN:
@@ -545,6 +580,7 @@ class RaaPlayWindow(Gtk.Window):
         return False
 
     def minimize(self) -> None:
+        """Ini berfungsi untuk sembunyi ke tray, atau iconify bila tray tak ada."""
         if self.cfg["minimize_to_tray"] and self.tray is not None and self.tray.is_embedded():
             self.float.hide()
             self.hide()                                      # audio tetap jalan; panggil lewat ikon tray
@@ -552,6 +588,7 @@ class RaaPlayWindow(Gtk.Window):
             self.iconify()
 
     def toggle_visibility(self) -> None:
+        """Ini berfungsi untuk tampilkan/sembunyikan jendela dari tray."""
         if self.get_visible() and not self._iconified:
             self.minimize()
         else:
@@ -561,6 +598,7 @@ class RaaPlayWindow(Gtk.Window):
             self._queue_popup_sync()
 
     def _tray_menu(self, icon, button, time) -> None:
+        """Ini berfungsi untuk menu klik kanan ikon tray."""
         menu = Gtk.Menu()
         for label, fn in (("Putar / Jeda", self.toggle_play), ("Berikutnya", self.next_track),
                           ("Tampilkan", self.toggle_visibility), ("Keluar", self.quit_app)):
@@ -585,6 +623,7 @@ class RaaPlayWindow(Gtk.Window):
 
     # ============================================================= keyboard
     def _on_key(self, _w, ev) -> bool:
+        """Ini berfungsi untuk pintasan keyboard jendela."""
         name = (Gdk.keyval_name(ev.keyval) or "")
         ctrl = bool(ev.state & Gdk.ModifierType.CONTROL_MASK)
         low = name.lower()
@@ -620,6 +659,7 @@ class RaaPlayWindow(Gtk.Window):
 
     # ============================================================== pencarian
     def open_search(self) -> None:
+        """Ini berfungsi untuk membuka/menutup modal pencarian, termasuk dari pill."""
         if self.modal.is_open():
             self.close_search()
             return
@@ -634,6 +674,7 @@ class RaaPlayWindow(Gtk.Window):
         self._sync_media_page()
 
     def close_search(self) -> None:
+        """Ini berfungsi untuk menutup modal dan kembali ke pill bila asalnya dari sana."""
         self.modal.close()
         self._sync_media_page()
         if self._search_from_pill:
@@ -642,6 +683,7 @@ class RaaPlayWindow(Gtk.Window):
         self._queue_popup_sync()
 
     def _position_modal(self) -> None:
+        """Ini berfungsi untuk ukuran modal sesuai state jendela."""
         w, h = self.get_size()
         m = self.modal
         if self.state == FULL:
@@ -658,10 +700,12 @@ class RaaPlayWindow(Gtk.Window):
             m.set_margin_bottom(0)
 
     def _modal_play(self, track) -> None:
+        """Ini berfungsi untuk memutar hasil yang dipilih lalu menutup modal."""
         self.play_track(track)
         self.close_search()
 
     def _modal_queue(self, track) -> None:
+        """Ini berfungsi untuk menambah ke antrean dan menyimpan sesi."""
         self.queue.append(track)
         self._update_nav()
         self.save_session()
@@ -800,6 +844,7 @@ class RaaPlayWindow(Gtk.Window):
         return True
 
     def _on_track_end(self, failed: bool) -> bool:
+        """Ini berfungsi untuk menangani lagu selesai/gagal lalu lanjut antrean."""
         if self.player is None:
             return False
         self._resume_pos = self.player.position if failed else 0.0
@@ -817,17 +862,20 @@ class RaaPlayWindow(Gtk.Window):
         self.controls.set_nav(can_prev=self.current is not None, can_next=bool(self.queue))
 
     def _set_idle_text(self) -> None:
+        """Ini berfungsi untuk teks awal saat belum ada lagu."""
         self.marquee.set_text(EMPTY_TITLE, EMPTY_HINT)
         self.controls.set_nav(False, False)
 
     # ------------------------------------------------------------- cover
     def _fetch_cover(self, track) -> None:
+        """Ini berfungsi untuk mengambil cover di thread latar; _cover_gen mencegah cover basi."""
         self._cover_gen += 1
         gen = self._cover_gen
         self.cover.set_pixbuf(None)
         self.pill_cover.set_pixbuf(None)
 
         def work():
+            """Ini berfungsi untuk mengunduh cover di thread latar."""
             data = self.resolver.fetch_cover_bytes(track)
             if data:
                 GLib.idle_add(self._cover_ready, gen, data)
@@ -835,6 +883,7 @@ class RaaPlayWindow(Gtk.Window):
         threading.Thread(target=work, daemon=True).start()
 
     def _cover_ready(self, gen: int, data: bytes) -> bool:
+        """Ini berfungsi untuk memasang cover ke dua CoverArt dan menyimpannya ke cache."""
         if gen != self._cover_gen:
             return False
         pb = square_pixbuf(data, 240)
@@ -843,12 +892,13 @@ class RaaPlayWindow(Gtk.Window):
             self.pill_cover.set_pixbuf(pb)
             try:                                             # satu berkas saja, selalu ditimpa
                 (CACHE_DIR / "cover.jpg").write_bytes(data)
-            except OSError:
-                pass
+            except OSError as exc:
+                log.warning("Cover tidak bisa disimpan ke %s (%s). Cek izin folder.", CACHE_DIR, exc)
         return False
 
     # ---------------------------------------------------------------- tick
     def _tick(self) -> bool:
+        """Ini berfungsi untuk memperbarui UI waktu/progres tiap 250 ms selagi terlihat."""
         if self.player is None or not self.get_visible() or self._iconified:
             return True
         if self.player.active:

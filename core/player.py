@@ -51,7 +51,7 @@ def hls_first(height: int, fallback: str) -> str:
 
 
 def _find(obj, key):
-    """Cari nilai `key` di struktur dict/list bersarang (bentuk event beda antar versi python-mpv)."""
+    """Ini berfungsi untuk mencari `key` di dict/list bersarang (bentuk event beda antar versi python-mpv). Dipakai _handle_end."""
     if isinstance(obj, dict):
         if key in obj:
             return obj[key]
@@ -63,10 +63,12 @@ def _find(obj, key):
 
 
 class Player:
+    """Ini berfungsi untuk membungkus libmpv: putar, seek, mode audio/video, kualitas. Dipakai RaaPlayWindow dan Mpris."""
     AUDIO = "audio"
     VIDEO = "video"
 
     def __init__(self, cfg, wid=None, on_end=None):
+        """Ini berfungsi untuk menyiapkan mpv beserta opsi dan event. wid = jendela video_area, on_end = callback akhir lagu."""
         if mpv is None:
             raise RuntimeError(
                 "python-mpv atau libmpv tidak bisa dimuat.\n"
@@ -128,34 +130,43 @@ class Player:
     # ------------------------------------------------------------ properti
     @property
     def mode(self) -> str:
+        """Ini berfungsi untuk membaca mode aktif (AUDIO atau VIDEO)."""
         return self._mode
 
     @property
     def time_pos(self) -> float | None:
+        """Ini berfungsi untuk membaca posisi mpv; None bila belum tersedia. Dipakai position."""
         try:
             return self._mpv.time_pos
-        except Exception:                           # noqa: BLE001
+        except Exception as exc:                    # noqa: BLE001
+            log.debug("time_pos belum terbaca (%s); dipakai None.", exc)
             return None
 
     @property
     def duration(self) -> float | None:
+        """Ini berfungsi untuk membaca durasi dari mpv; None bila belum tersedia. Dipakai seekbar dan MPRIS."""
         try:
             return self._mpv.duration
-        except Exception:                           # noqa: BLE001
+        except Exception as exc:                    # noqa: BLE001
+            log.debug("duration belum terbaca (%s); dipakai None.", exc)
             return None
 
     @property
     def paused(self) -> bool:
+        """Ini berfungsi untuk tahu status jeda; True bila mpv tak bisa dibaca. Dipakai ikon play dan MPRIS."""
         try:
             return bool(self._mpv.pause)
-        except Exception:                           # noqa: BLE001
+        except Exception as exc:                    # noqa: BLE001
+            log.debug("paused belum terbaca (%s); dipakai True.", exc)
             return True
 
     @property
     def idle(self) -> bool:
+        """Ini berfungsi untuk tahu apakah mpv tidak memuat apa pun. Dipakai active."""
         try:
             return bool(self._mpv.idle_active)
-        except Exception:                           # noqa: BLE001
+        except Exception as exc:                    # noqa: BLE001
+            log.debug("idle belum terbaca (%s); dipakai True.", exc)
             return True
 
     @property
@@ -184,6 +195,7 @@ class Player:
 
     # ------------------------------------------------------------- kontrol
     def play(self, track, mode=None, start=0.0, height=None, keep_pause=False):
+        """Ini berfungsi untuk memutar track dengan mode, posisi, dan kualitas tertentu. Memakai _load."""
         if mode:
             self._mode = mode
         if height:
@@ -222,6 +234,7 @@ class Player:
         self._mpv.loadfile(self.current.url)
 
     def toggle_pause(self) -> None:
+        """Ini berfungsi untuk membalik jeda. Dipanggil RaaPlayWindow.toggle_play."""
         self._mpv.pause = not self.paused
 
     def stop(self) -> None:
@@ -243,7 +256,7 @@ class Player:
             log.warning("Seek ke %.1f dtk gagal (%s). Tunggu stream siap lalu coba lagi.", seconds, exc)
 
     def set_mode(self, mode: str, height: int | None = None) -> None:
-        """Ganti Audio <-> Video: posisi disimpan, aliran baru dimuat, lalu di-seek kembali."""
+        """Ini berfungsi untuk ganti Audio <-> Video: aliran baru dimuat langsung di posisi terakhir."""
         if height:
             self._height = int(height)
         if mode == self._mode:
@@ -255,6 +268,7 @@ class Player:
             self._apply_format()
 
     def set_quality(self, height: int) -> None:
+        """Ini berfungsi untuk mengganti batas tinggi video; memuat ulang bila video sedang aktif."""
         height = int(height)
         if height == self._height:
             return
@@ -263,13 +277,15 @@ class Player:
             self.play(self.current, start=self.position, keep_pause=True)
 
     def shutdown(self) -> None:
+        """Ini berfungsi untuk mematikan mpv saat aplikasi keluar (RaaPlayWindow.quit_app)."""
         try:
             self._mpv.terminate()
-        except Exception:                           # noqa: BLE001
-            pass
+        except Exception as exc:                           # noqa: BLE001
+            log.warning("mpv gagal dimatikan bersih (%s). Cek proses tersisa: pgrep -af raaplay.", exc)
 
     # ------------------------------------------------------------- internal
     def _apply_format(self) -> None:
+        """Ini berfungsi untuk memasang format yt-dlp dan pilihan video sesuai _mode, _height, _jsless."""
         if self._mode == self.AUDIO:
             fmt, vid = AUDIO_FORMAT, "no"
         else:
@@ -280,10 +296,11 @@ class Player:
         except Exception:                           # noqa: BLE001
             try:
                 self._mpv.vid = vid
-            except Exception:                       # noqa: BLE001
-                pass
+            except Exception as exc:                       # noqa: BLE001
+                log.warning("Pilihan video=%s gagal diset (%s). Ganti mode sekali lagi.", vid, exc)
 
     def _handle_loaded(self, _event) -> None:
+        """Ini berfungsi untuk menandai lagu termuat, menjalankan seek tertunda, dan mencatat durasi muat."""
         if self._pending_seek is not None:
             target, self._pending_seek = self._pending_seek, None
             self._loading = False
@@ -336,9 +353,11 @@ class Player:
             log.warning("Daftar track tidak terbaca (%s). Pemutaran tetap lanjut.", exc)
 
     def _handle_end(self, event) -> None:
+        """Ini berfungsi untuk menangani akhir berkas: ulang lewat Deno bila jalur cepat gagal, lalu memanggil on_end."""
         try:
             data = event.as_dict() if hasattr(event, "as_dict") else {}
-        except Exception:                           # noqa: BLE001
+        except Exception as exc:                           # noqa: BLE001
+            log.warning("Data akhir lagu tidak terbaca (%s). Antrean mungkin tak lanjut otomatis.", exc)
             data = {}
         reason = _find(data, "reason")
         if isinstance(reason, bytes):

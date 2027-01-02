@@ -1,6 +1,7 @@
 """Panel pencarian melayang + daftar chip hasil."""
 from __future__ import annotations
 
+import logging
 import threading
 
 import gi
@@ -15,10 +16,14 @@ DEBOUNCE_MS = 400
 MIN_CHARS = 2
 
 
+log = logging.getLogger("raaplay.search")
+
+
 class SearchModal(Gtk.Box):
-    """Klik kiri / Enter = putar. Klik kanan atau Shift+Klik = tambah ke antrean."""
+    """Ini berfungsi untuk modal pencarian. Klik kiri/Enter = putar; klik kanan atau Shift+klik = antrean."""
 
     def __init__(self, resolver, on_play, on_queue, on_close):
+        """Ini berfungsi untuk membangun UI pencarian. Callback on_play/on_queue/on_close milik RaaPlayWindow."""
         super().__init__(orientation=Gtk.Orientation.VERTICAL, spacing=8)
         self.resolver = resolver
         self.on_play, self.on_queue, self.on_close = on_play, on_queue, on_close
@@ -87,13 +92,16 @@ class SearchModal(Gtk.Box):
 
     # ------------------------------------------------------------- publik
     def is_open(self) -> bool:
+        """Ini berfungsi untuk tahu apakah modal terbuka. Dipakai tombol keyboard dan popup kontrol video."""
         return self._open
 
     @property
     def scope(self) -> str:
+        """Ini berfungsi untuk filter aktif: "music" atau "all"."""
         return "music" if self.btn_music.get_active() else "all"
 
     def open(self, mode: str) -> None:
+        """Ini berfungsi untuk menampilkan modal dan memilih filter sesuai mode putar."""
         self._silent = True
         (self.btn_music if mode == "audio" else self.btn_all).set_active(True)
         self._silent = False
@@ -103,18 +111,21 @@ class SearchModal(Gtk.Box):
         self.entry.select_region(0, -1)
 
     def close(self) -> None:
+        """Ini berfungsi untuk menutup modal dan mengabaikan hasil yang masih di jalan."""
         self._open = False
         self._gen += 1                  # hasil yang masih di jalan diabaikan
         self._cancel_debounce()
         self.hide()
 
     def flash_queued(self, row) -> None:
+        """Ini berfungsi untuk menandai sebentar baris yang masuk antrean."""
         lbl = row.sub
         old = row.track.creator
         lbl.set_text("Masuk antrean")
         lbl.get_style_context().add_class("queued")
 
         def restore():
+            """Ini berfungsi untuk mengembalikan teks kreator setelah tanda antrean."""
             lbl.set_text(old)
             lbl.get_style_context().remove_class("queued")
             return False
@@ -122,11 +133,13 @@ class SearchModal(Gtk.Box):
 
     # ------------------------------------------------------------ input
     def _cancel_debounce(self) -> None:
+        """Ini berfungsi untuk membatalkan timer pencarian tertunda."""
         if self._debounce:
             GLib.source_remove(self._debounce)
             self._debounce = 0
 
     def _on_changed(self, entry) -> None:
+        """Ini berfungsi untuk menjadwalkan pencarian setelah pengguna berhenti mengetik."""
         self._cancel_debounce()
         if len(entry.get_text().strip()) < MIN_CHARS:
             self._gen += 1
@@ -136,16 +149,19 @@ class SearchModal(Gtk.Box):
         self._debounce = GLib.timeout_add(DEBOUNCE_MS, self._fire)
 
     def _fire(self) -> bool:
+        """Ini berfungsi untuk menjalankan pencarian saat timer debounce habis."""
         self._debounce = 0
         self._search_now()
         return False
 
     def _on_scope(self, btn) -> None:
+        """Ini berfungsi untuk mencari ulang ketika filter diganti."""
         if btn.get_active() and not self._silent and len(self.entry.get_text().strip()) >= MIN_CHARS:
             self._cancel_debounce()
             self._search_now()
 
     def _on_entry_key(self, _entry, ev) -> bool:
+        """Ini berfungsi untuk pindah fokus ke hasil pertama dengan panah bawah."""
         if ev.keyval == Gdk.KEY_Down:
             row = self.listbox.get_row_at_index(0)
             if row:
@@ -155,6 +171,7 @@ class SearchModal(Gtk.Box):
         return False
 
     def _on_press(self, lb, ev) -> bool:
+        """Ini berfungsi untuk klik kanan atau Shift+klik: masukkan ke antrean tanpa memutar."""
         row = lb.get_row_at_y(int(ev.y))
         if row is None:
             return False
@@ -167,6 +184,7 @@ class SearchModal(Gtk.Box):
 
     # ----------------------------------------------------------- pencarian
     def _search_now(self) -> None:
+        """Ini berfungsi untuk mencari di thread terpisah; _gen mencegah hasil basi tampil."""
         query = self.entry.get_text().strip()
         if len(query) < MIN_CHARS:
             return
@@ -176,9 +194,11 @@ class SearchModal(Gtk.Box):
         self._set_status("Mencari…")
 
         def work():
+            """Ini berfungsi untuk memanggil Resolver.search di thread latar dan mengirim hasil ke GTK."""
             try:
                 results = self.resolver.search(query, scope)
             except Exception as exc:    # noqa: BLE001
+                log.warning("Pencarian gagal (%s). Cek koneksi lalu tekan Enter.", exc)
                 GLib.idle_add(self._show_error, gen, exc)
                 return
             GLib.idle_add(self._show_results, gen, query, results)
@@ -186,6 +206,7 @@ class SearchModal(Gtk.Box):
         threading.Thread(target=work, daemon=True).start()
 
     def _show_results(self, gen, query, results) -> bool:
+        """Ini berfungsi untuk mengisi daftar hasil bila masih pencarian terbaru."""
         if gen != self._gen:
             return False
         self._clear()
@@ -199,20 +220,24 @@ class SearchModal(Gtk.Box):
         return False
 
     def _show_error(self, gen, exc) -> bool:
+        """Ini berfungsi untuk menampilkan pesan gagal mencari."""
         if gen == self._gen:
             self._clear()
             self._set_status("Pencarian gagal. Cek koneksi internet, lalu tekan Enter untuk mencoba lagi.")
         return False
 
     def _clear(self) -> None:
+        """Ini berfungsi untuk mengosongkan daftar hasil."""
         for row in self.listbox.get_children():
             self.listbox.remove(row)
 
     def _set_status(self, text: str) -> None:
+        """Ini berfungsi untuk mengisi atau menyembunyikan label status."""
         self.status.set_text(text)
         self.status.set_visible(bool(text))
 
     def _make_row(self, track) -> Gtk.ListBoxRow:
+        """Ini berfungsi untuk membuat baris hasil; row.track dan row.sub dipakai klik dan flash_queued."""
         row = Gtk.ListBoxRow()
         row.track = track
         row.get_style_context().add_class("raa-chip")

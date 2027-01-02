@@ -53,6 +53,7 @@ class Mpris:
     """Ini berfungsi untuk menerbitkan RaaPlay sebagai pemutar MPRIS2 di session bus."""
 
     def __init__(self, window):
+        """Ini berfungsi untuk meminta nama bus MPRIS dan memulai timer sync. Dibuat RaaPlayWindow._init_player."""
         self.win = window
         self._conn = None
         self._ids: list[int] = []
