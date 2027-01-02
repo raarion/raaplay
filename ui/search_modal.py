@@ -10,7 +10,7 @@ gi.require_version("Gtk", "3.0")
 gi.require_version("Gdk", "3.0")
 from gi.repository import Gdk, GLib, Gtk  # noqa: E402
 
-from ui.widgets import ICON_ADD, ICON_CLOSE, ICON_NEXT, IconButton  # noqa: E402
+from ui.widgets import ICON_ADD, ICON_BOOKMARK, ICON_CLOSE, ICON_NEXT, IconButton  # noqa: E402
 
 DEBOUNCE_MS = 400
 MIN_CHARS = 2
@@ -22,12 +22,13 @@ log = logging.getLogger("raaplay.search")
 class SearchModal(Gtk.Box):
     """Ini berfungsi untuk modal pencarian. Klik kiri/Enter = putar; klik kanan atau Shift+klik = antrean."""
 
-    def __init__(self, resolver, on_play, on_queue, on_close, on_play_next):
+    def __init__(self, resolver, on_play, on_queue, on_close, on_play_next, on_bookmark):
         """Ini berfungsi untuk membangun UI pencarian. Callback on_play/on_queue/on_close milik RaaPlayWindow."""
         super().__init__(orientation=Gtk.Orientation.VERTICAL, spacing=8)
         self.resolver = resolver
         self.on_play, self.on_queue, self.on_close = on_play, on_queue, on_close
         self.on_play_next = on_play_next
+        self.on_bookmark = on_bookmark
         self._gen = 0
         self._debounce = 0
         self._silent = False
@@ -259,6 +260,9 @@ class SearchModal(Gtk.Box):
             button = IconButton(icon, tip)
             button.connect("clicked", lambda _b, a=action, n=note: (a(row.track), self.flash_queued(row, n)))
             box.pack_start(button, False, False, 0)
+        star = IconButton(ICON_BOOKMARK, "Tambah ke playlist")
+        star.connect("clicked", lambda b: self.on_bookmark(row.track, b, lambda n: self.flash_queued(row, n)))
+        box.pack_start(star, False, False, 0)
         row.add(box)
         row.sub = sub
         return row

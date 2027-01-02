@@ -8,7 +8,8 @@ import gi
 gi.require_version("Gtk", "3.0")
 from gi.repository import Gtk  # noqa: E402
 
-from ui.widgets import ICON_CLOSE, ICON_DOWN, ICON_REMOVE, ICON_UP, IconButton, fmt_time  # noqa: E402
+from ui.playlist_view import PlaylistView, bookmark_menu  # noqa: E402
+from ui.widgets import ICON_BOOKMARK, ICON_CLOSE, ICON_DOWN, ICON_REMOVE, ICON_UP, IconButton, fmt_time  # noqa: E402
 
 log = logging.getLogger("raaplay.queue_panel")
 
@@ -20,27 +21,44 @@ class QueuePanel(Gtk.Box):
     milik jendela, yang memegang data antrean (self.queue) dan memanggil refresh().
     """
 
-    def __init__(self, on_play, on_move, on_remove, on_clear, on_close):
+    def __init__(self, library, on_play, on_move, on_remove, on_clear, on_close, on_play_track,
+                 on_play_all, on_save_queue, on_bookmark_current):
         """Ini berfungsi untuk menyusun judul, tombol Kosongkan/Tutup, status, dan daftar."""
         super().__init__(orientation=Gtk.Orientation.VERTICAL, spacing=8)
         self.on_play, self.on_move, self.on_remove = on_play, on_move, on_remove
         self.on_clear, self.on_close = on_clear, on_close
         self._open = False
+        self.library = library
         self.get_style_context().add_class("raa-modal")
         self.set_valign(Gtk.Align.START)
 
         top = Gtk.Box(spacing=6)
-        self.title = Gtk.Label(label="Antrean", xalign=0)
-        self.title.get_style_context().add_class("raa-title")
+        self.title = Gtk.RadioButton.new_with_label(None, "Antrean")
+        self.list_tab = Gtk.RadioButton.new_with_label_from_widget(self.title, "Playlist")
+        tabs = Gtk.Box()
+        for tab in (self.title, self.list_tab):
+            tab.set_mode(False)
+            tab.set_focus_on_click(False)
+            tab.get_style_context().add_class("raa-pill")
+            tabs.pack_start(tab, False, False, 0)
+        self.list_tab.connect("toggled", self._on_tab)
         self.clear_btn = Gtk.Button(label="Kosongkan")
         self.clear_btn.set_focus_on_click(False)
         self.clear_btn.get_style_context().add_class("raa-pill")
         self.clear_btn.connect("clicked", self._on_clear_clicked)
         close = IconButton(ICON_CLOSE, "Tutup (Esc)")
         close.connect("clicked", lambda *_: self.on_close())
-        top.pack_start(self.title, True, True, 0)
-        top.pack_start(self.clear_btn, False, False, 0)
+        top.pack_start(tabs, True, True, 0)
         top.pack_start(close, False, False, 0)
+
+        actions = Gtk.Box(spacing=4)
+        for label, action in (("Simpan antrean", on_save_queue), ("Simpan lagu ini", on_bookmark_current)):
+            button = Gtk.Button(label=label)
+            button.set_focus_on_click(False)
+            button.get_style_context().add_class("raa-pill")
+            button.connect("clicked", lambda b, a=action: a(b))
+            actions.pack_start(button, False, False, 0)
+        actions.pack_end(self.clear_btn, False, False, 0)
 
         self.status = Gtk.Label(label="Antrean kosong. Tambah lagu dari pencarian (Ctrl+K).", xalign=0)
         self.status.set_line_wrap(True)
@@ -55,8 +73,15 @@ class QueuePanel(Gtk.Box):
         scroller.add(self.listbox)
 
         self.pack_start(top, False, False, 0)
-        self.pack_start(self.status, False, False, 0)
-        self.pack_start(scroller, True, True, 0)
+        queue_page = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+        queue_page.pack_start(actions, False, False, 0)
+        queue_page.pack_start(self.status, False, False, 0)
+        queue_page.pack_start(scroller, True, True, 0)
+        self.playlists = PlaylistView(library, on_play_track, on_play_all)
+        self.stack = Gtk.Stack()
+        self.stack.add_named(queue_page, "queue")
+        self.stack.add_named(self.playlists, "playlists")
+        self.pack_start(self.stack, True, True, 0)
         self.show_all()
         self.set_no_show_all(True)
         self.hide()
@@ -68,6 +93,8 @@ class QueuePanel(Gtk.Box):
     def open(self, queue: list) -> None:
         """Ini berfungsi untuk menampilkan panel berisi antrean saat ini."""
         self._open = True
+        self.title.set_active(True)
+        self.stack.set_visible_child_name("queue")
         self.refresh(queue)
         self.show()
 
@@ -77,6 +104,12 @@ class QueuePanel(Gtk.Box):
         self._reset_clear()
         self.hide()
 
+    def _on_tab(self, button) -> None:
+        """Ini berfungsi untuk pindah antara tab Antrean dan Playlist."""
+        if button.get_active():
+            self.playlists.show_list()
+        self.stack.set_visible_child_name("playlists" if button.get_active() else "queue")
+
     def refresh(self, queue: list) -> None:
         """Ini berfungsi untuk membangun ulang baris setelah antrean berubah."""
         for row in self.listbox.get_children():
@@ -84,7 +117,7 @@ class QueuePanel(Gtk.Box):
         for index, track in enumerate(queue):
             self.listbox.add(self._make_row(track, index, len(queue)))
         self.listbox.show_all()
-        self.title.set_text(f"Antrean ({len(queue)})")
+        self.title.set_label(f"Antrean ({len(queue)})")
         self.status.set_visible(not queue)
         self.clear_btn.set_sensitive(bool(queue))
         self._reset_clear()
@@ -106,6 +139,8 @@ class QueuePanel(Gtk.Box):
             text.pack_start(label, False, False, 0)
         box.pack_start(text, True, True, 0)
         buttons = (
+            (ICON_BOOKMARK, "Tambah ke playlist", True,
+             lambda b: bookmark_menu(self.library, track, b, self._note)),
             (ICON_UP, "Naikkan", index > 0, lambda *_: self.on_move(track, -1)),
             (ICON_DOWN, "Turunkan", index < total - 1, lambda *_: self.on_move(track, 1)),
             (ICON_REMOVE, "Hapus dari antrean", True, lambda *_: self.on_remove(track)),
@@ -117,6 +152,10 @@ class QueuePanel(Gtk.Box):
             box.pack_start(button, False, False, 0)
         row.add(box)
         return row
+
+    def _note(self, text: str) -> None:
+        """Ini berfungsi untuk umpan balik bookmark lewat tooltip judul tab."""
+        self.title.set_tooltip_text(text)
 
     def _on_clear_clicked(self, button) -> None:
         """Ini berfungsi untuk konfirmasi dua klik sebelum mengosongkan (tak bisa dibatalkan)."""

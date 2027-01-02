@@ -28,7 +28,7 @@ python-mpv, yt-dlp, ytmusicapi, requests.
 
 ## Pintasan
 
-Spasi putar/jeda, panah atas/bawah volume, A panel antrean, Ctrl+K cari, M Audio/Video, P Expanded/Pill, F layar penuh (mode Video), Esc tutup modal / keluar fullscreen, Ctrl+Q keluar.
+Spasi putar/jeda, panah atas/bawah volume, A panel antrean dan playlist, B bookmark lagu aktif, Ctrl+K cari, M Audio/Video, P Expanded/Pill, F layar penuh (mode Video), Esc tutup modal / keluar fullscreen, Ctrl+Q keluar.
 Pada hasil: klik kiri putar, klik kanan atau Shift+Klik masuk antrean.
 
 ## Konfigurasi `~/.config/raaplay/config.json`
@@ -44,6 +44,10 @@ Pada hasil: klik kiri putar, klik kanan atau Shift+Klik masuk antrean.
 Tombol media, plugin audio panel Xfce (aktifkan kontrol pemutar media), dan `playerctl -p raaplay` mengontrol RaaPlay. Perilaku di lock screen bergantung pada screensaver yang dipakai.
 
 Pemutaran YouTube butuh Deno; sudah masuk `requirements.txt` (sekitar 95 MB).
+
+## Playlist
+
+Disimpan di `~/.local/share/raaplay/library.db` (SQLite).
 
 ## Sesi dan log
 

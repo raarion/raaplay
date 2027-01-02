@@ -20,9 +20,11 @@ from gi.repository import Gdk, GLib, Gtk  # noqa: E402
 import cairo  # noqa: E402
 
 from core.config import CACHE_DIR  # noqa: E402
+from core.library import Library  # noqa: E402
 from core.mpris import Mpris  # noqa: E402
 from core.player import Player  # noqa: E402
 from core.session import Session, SessionStore  # noqa: E402
+from ui.playlist_view import bookmark_menu  # noqa: E402
 from ui.queue_panel import QueuePanel  # noqa: E402
 from ui.search_modal import SearchModal  # noqa: E402
 from ui.widgets import (  # noqa: E402
@@ -56,6 +58,7 @@ class RaaPlayWindow(Gtk.Window):
         self.history: list = []
         self.current = None
         self.store = SessionStore()
+        self.library = Library()
         self.mpris = None
         self.stopped = False             # True setelah Stop MPRIS, sampai diputar/seek lagi
         self.volume = int(cfg["volume"])
@@ -152,15 +155,17 @@ class RaaPlayWindow(Gtk.Window):
         # ---- modal pencarian (menimpa semuanya)
         self.modal = SearchModal(
             self.resolver, on_play=self._modal_play, on_queue=self._modal_queue, on_close=self.close_search,
-            on_play_next=self.queue_next,
+            on_play_next=self.queue_next, on_bookmark=self.bookmark,
         )
         overlay.add_overlay(self.modal)
         overlay.set_overlay_pass_through(self.modal, False)
 
         # ---- panel antrean (overlay yang sama gayanya)
-        self.queue_panel = QueuePanel(on_play=self.queue_play, on_move=self.queue_move,
+        self.queue_panel = QueuePanel(self.library, on_play=self.queue_play, on_move=self.queue_move,
                                       on_remove=self.queue_remove, on_clear=self.queue_clear,
-                                      on_close=self.close_queue)
+                                      on_close=self.close_queue, on_play_track=self.play_track,
+                                      on_play_all=self.play_all, on_save_queue=self.save_queue_as_playlist,
+                                      on_bookmark_current=self.bookmark_current)
         overlay.add_overlay(self.queue_panel)
 
         # ---- kontrol mengambang untuk video
@@ -660,6 +665,8 @@ class RaaPlayWindow(Gtk.Window):
             return False
         if name == "space":
             self.toggle_play()
+        elif low == "b":
+            self.bookmark_current(self.queue_btn)
         elif low == "a":
             self.toggle_queue()
         elif low == "m":
@@ -798,6 +805,37 @@ class RaaPlayWindow(Gtk.Window):
             for side in ("start", "end", "top"):
                 getattr(m, f"set_margin_{side}")(8)
             m.set_margin_bottom(0)
+
+    # ---------------------------------------------------------------- playlist
+    def bookmark(self, track, widget, done=None) -> None:
+        """Ini berfungsi untuk membuka menu "tambah ke playlist" bagi satu lagu."""
+        bookmark_menu(self.library, track, widget, done)
+
+    def bookmark_current(self, widget) -> None:
+        """Ini berfungsi untuk bookmark lagu yang sedang aktif (tombol panel atau tombol B)."""
+        if self.current is None:
+            log.warning("Belum ada lagu untuk disimpan. Putar satu lagu dulu.")
+            return
+        self.bookmark(self.current, widget, widget.set_tooltip_text)
+
+    def save_queue_as_playlist(self, widget) -> None:
+        """Ini berfungsi untuk menyimpan lagu aktif + antrean sebagai playlist baru."""
+        tracks = ([self.current] if self.current else []) + self.queue
+        if not tracks:
+            log.warning("Tidak ada lagu untuk disimpan. Tambah ke antrean dulu.")
+            return
+        made = self.library.create("Antrean", tracks)
+        widget.set_label("Tersimpan!" if made else "Gagal")
+        GLib.timeout_add(1500, lambda: widget.set_label("Simpan antrean"))
+
+    def play_all(self, tracks: list) -> None:
+        """Ini berfungsi untuk memutar playlist: lagu pertama sekarang, sisanya di depan antrean lama."""
+        if not tracks or self.player is None:
+            log.warning("Playlist kosong atau pemutar belum siap.")
+            return
+        self.queue[0:0] = tracks[1:]
+        self.play_track(tracks[0])
+        self._queue_changed()
 
     def _modal_play(self, track) -> None:
         """Ini berfungsi untuk memutar hasil yang dipilih lalu menutup modal."""
